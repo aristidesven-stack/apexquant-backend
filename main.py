@@ -597,17 +597,47 @@ async def sync_all(days: int = 7):
     formatted = []
     for item in matches:
         r = item.model_dump() if hasattr(item, "model_dump") else (item.dict() if hasattr(item, "dict") else dict(item))
+        home_goals = r.get("home_goals") or 0
+        away_goals = r.get("away_goals") or 0
+        total_goals = home_goals + away_goals
+        is_live = bool(r.get("is_live"))
+        minute = r.get("elapsed_minute") or 0
+
+        # Garder les matchs en direct jusqu'à la 90e minute incluse
+        if is_live and minute > 90:
+            continue
+
         mkts = []
         for mk in r.get("markets") or []:
+            code = mk.get("market_code") or ""
+
+            # Exclure les marchés de buts déjà validés ou perdus en direct
+            if is_live:
+                if code == "O1.5" and total_goals >= 2:
+                    continue
+                if code == "O2.5" and total_goals >= 3:
+                    continue
+                if code == "O3.5" and total_goals >= 4:
+                    continue
+                if code == "U1.5" and total_goals >= 2:
+                    continue
+                if code == "U2.5" and total_goals >= 3:
+                    continue
+                if code == "U3.5" and total_goals >= 4:
+                    continue
+                if code == "BTTS Y" and home_goals >= 1 and away_goals >= 1:
+                    continue
+
             odd = mk.get("bookmaker_odds")
             prob = mk.get("model_prob")
             mkts.append({
-                "code": mk.get("market_code"),
+                "code": code,
                 "label": mk.get("label"),
                 "betclic": odd,
                 "onexbet": odd,
                 "prob": round(float(prob) * 100, 1) if prob is not None else None,
             })
+
         formatted.append({
             "id": r.get("fixture_id"),
             "leagueName": r.get("league_name"),
@@ -615,11 +645,11 @@ async def sync_all(days: int = 7):
             "home": r.get("home_team"),
             "away": r.get("away_team"),
             "kickoff": r.get("kickoff_utc"),
-            "isLive": bool(r.get("is_live")),
+            "isLive": is_live,
             "finished": r.get("status_short") in ("FT", "AET", "PEN"),
-            "minute": r.get("elapsed_minute") or 0,
-            "scoreHome": r.get("home_goals") or 0,
-            "scoreAway": r.get("away_goals") or 0,
+            "minute": minute,
+            "scoreHome": home_goals,
+            "scoreAway": away_goals,
             "markets": mkts,
         })
     return formatted

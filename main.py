@@ -593,4 +593,33 @@ async def optimize_ticket(req: TicketRequest):
     
 @app.get("/api/sync-all")
 async def sync_all(days: int = 7):
-    return await get_matches(mode="week", timezone=DEFAULT_TIMEZONE)
+    matches = await get_matches(mode="week", timezone=DEFAULT_TIMEZONE)
+    formatted = []
+    for item in matches:
+        r = item.model_dump() if hasattr(item, "model_dump") else (item.dict() if hasattr(item, "dict") else dict(item))
+        mkts = []
+        for mk in r.get("markets") or []:
+            odd = mk.get("bookmaker_odds")
+            prob = mk.get("model_prob")
+            mkts.append({
+                "code": mk.get("market_code"),
+                "label": mk.get("label"),
+                "betclic": odd,
+                "onexbet": odd,
+                "prob": round(float(prob) * 100, 1) if prob is not None else None,
+            })
+        formatted.append({
+            "id": r.get("fixture_id"),
+            "leagueName": r.get("league_name"),
+            "leagueCountry": r.get("league_country"),
+            "home": r.get("home_team"),
+            "away": r.get("away_team"),
+            "kickoff": r.get("kickoff_utc"),
+            "isLive": bool(r.get("is_live")),
+            "finished": r.get("status_short") in ("FT", "AET", "PEN"),
+            "minute": r.get("elapsed_minute") or 0,
+            "scoreHome": r.get("home_goals") or 0,
+            "scoreAway": r.get("away_goals") or 0,
+            "markets": mkts,
+        })
+    return formatted

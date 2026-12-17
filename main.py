@@ -590,3 +590,7 @@ async def optimize_ticket(req: TicketRequest):
         currency=req.currency,
         legs=legs,
     )
+    
+@app.get("/api/sync-all")
+async def sync_all(days: int = 7):
+    return await get_matches(mode="week", timezone=DEFAULT_TIMEZONE)

@@ -612,10 +612,6 @@ import re
 import unicodedata
 
 
-import re
-import unicodedata
-
-
 _YOUTH_OR_WOMEN_RE = re.compile(
     r"\b(u17|u18|u19|u20|u21|u23|17|18|19|20|21|23|youth|junior|juniors|reserve|reserves|women|woman|fem|feminine|ladies|w)\b"
 )

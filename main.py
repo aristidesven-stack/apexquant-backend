@@ -658,7 +658,38 @@ async def fetch_active_sports(client: httpx.AsyncClient) -> List[str]:
         set_cache(cache_key, keys)
     return keys
 
+import re
+import unicodedata
 
+_YOUTH_OR_WOMEN_RE = re.compile(
+    r"\b(u17|u18|u19|u20|u21|u23|17|18|19|20|21|23|youth|junior|juniors|reserve|reserves|women|woman|fem|feminine|ladies|w)\b"
+)
+
+
+def _norm_team(name: str) -> str:
+    s = unicodedata.normalize("NFKD", (name or "").lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    stop = {"fc", "cf", "sc", "ac", "as", "sv", "afc", "rc", "cd", "ud", "sd", "fk", "sk", "bc", "club"}
+    tokens = [t for t in s.split() if t and t not in stop]
+    return " ".join(tokens)
+
+
+def _team_tags(norm_name: str) -> set:
+    return set(_YOUTH_OR_WOMEN_RE.findall(norm_name))
+
+
+def _find_live_info(home: str, away: str, live_list: list):
+    nh, na = _norm_team(home), _norm_team(away)
+    th, ta = _team_tags(nh), _team_tags(na)
+
+    for lv in live_list:
+        lh, la = lv["nh"], lv["na"]
+        if th != _team_tags(lh) or ta != _team_tags(la):
+            continue
+        if nh == lh and na == la:
+            return lv
+    return None
 @app.get("/api/sync-all")
 async def sync_all(days: int = 7):
     if not ODDS_API_KEY:

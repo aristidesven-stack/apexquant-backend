@@ -734,7 +734,8 @@ async def sync_all(days: int = 7):
                 "onexbet": onexbet_odd,
                 "prob": round(float(prob) * 100, 1) if prob is not None else None,
             })
-
+        if not mkts:
+            continue
         formatted.append({
             "id": r.get("fixture_id"),
             "leagueName": r.get("league_name"),

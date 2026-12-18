@@ -704,7 +704,7 @@ async def available_leagues(days: int = 1):
         return {"leagues": cached}
 
     now = datetime.now(timezone.utc)
-    limit = now + timedelta(days=days)
+    limit = (now + timedelta(days=days - 1)).replace(hour=23, minute=59, second=59)
     result = []
 
     async with httpx.AsyncClient(timeout=15.0) as client:

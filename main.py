@@ -591,190 +591,143 @@ async def optimize_ticket(req: TicketRequest):
         legs=legs,
     )
     
-async def fetch_split_bookmaker_odds() -> Dict[str, Dict[str, Dict[str, float]]]:
-    """Récupère séparément les cotes Betclic et 1xBet (cache 20 min)."""
-    if not ODDS_API_KEY:
-        return {}
-
-    cache_key = "the_odds_split_bk"
-    cached = get_cache(cache_key, ttl_seconds=1200)
-    if cached is not None:
-        return cached
-
-    split_lookup: Dict[str, Dict[str, Dict[str, float]]] = {}
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(
-            f"{ODDS_API_BASE}/sports/upcoming/odds",
-            params={
-                "apiKey": ODDS_API_KEY,
-                "regions": "eu",
-                "bookmakers": "betclic_fr,onexbet",
-                "markets": "h2h,totals",
-                "oddsFormat": "decimal",
-            },
-        )
-        if resp.status_code != 200:
-            return {}
-
-        for event in resp.json():
-            home = event.get("home_team", "").lower().strip()
-            away = event.get("away_team", "").lower().strip()
-            key = f"{home}_vs_{away}"
-            by_bk: Dict[str, Dict[str, float]] = {}
-
-            for bk in event.get("bookmakers", []):
-                bk_key = bk.get("key", "")
-                if bk_key not in ("betclic_fr", "onexbet"):
-                    continue
-                target = "betclic" if bk_key == "betclic_fr" else "onexbet"
-                parsed: Dict[str, float] = {}
-
-                for mkt in bk.get("markets", []):
-                    if mkt.get("key") == "h2h":
-                        for out in mkt.get("outcomes", []):
-                            name = out.get("name", "").lower().strip()
-                            price = float(out.get("price", 0) or 0)
-                            if price <= 1.0:
-                                continue
-                            if name == home:
-                                parsed["1"] = price
-                            elif name == away:
-                                parsed["2"] = price
-                            else:
-                                parsed["X"] = price
-                    elif mkt.get("key") == "totals":
-                        for out in mkt.get("outcomes", []):
-                            price = float(out.get("price", 0) or 0)
-                            point = out.get("point")
-                            name = out.get("name", "").lower().strip()
-                            if price <= 1.0:
-                                continue
-                            if name == "over" and point == 1.5:
-                                parsed["O1.5"] = price
-                            elif name == "over" and point == 2.5:
-                                parsed["O2.5"] = price
-                            elif name == "over" and point == 3.5:
-                                parsed["O3.5"] = price
-                            elif name == "under" and point == 1.5:
-                                parsed["U1.5"] = price
-                            elif name == "under" and point == 2.5:
-                                parsed["U2.5"] = price
-                            elif name == "under" and point == 3.5:
-                                parsed["U3.5"] = price
-
-                if "1" in parsed and "X" in parsed:
-                    parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
-                if "2" in parsed and "X" in parsed:
-                    parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
-
-                if parsed:
-                    by_bk[target] = parsed
-
-            if by_bk:
-                split_lookup[key] = by_bk
-
-    set_cache(cache_key, split_lookup)
-    return split_lookup
+TOP_SOCCER_LEAGUES = [
+    "soccer_epl",
+    "soccer_france_ligue_one",
+    "soccer_spain_la_liga",
+    "soccer_italy_serie_a",
+    "soccer_germany_bundesliga",
+    "soccer_uefa_champs_league",
+    "soccer_uefa_europa_league",
+    "soccer_uefa_europa_conference_league",
+    "soccer_portugal_primeira_liga",
+    "soccer_netherlands_eredivisie",
+    "soccer_belgium_first_div",
+    "soccer_turkey_super_league",
+    "soccer_saudi_arabia_pro_league",
+]
 
 
 @app.get("/api/sync-all")
 async def sync_all(days: int = 7):
-    matches = await get_matches(mode="week", timezone=DEFAULT_TIMEZONE)
-    split_odds_map = await fetch_split_bookmaker_odds()
-    formatted = []
-
-    for item in matches:
-        r = item.model_dump() if hasattr(item, "model_dump") else (item.dict() if hasattr(item, "dict") else dict(item))
-        home_team = r.get("home_team") or ""
-        away_team = r.get("away_team") or ""
-        lookup_key = f"{home_team.lower().strip()}_vs_{away_team.lower().strip()}"
-        bk_odds = split_odds_map.get(lookup_key, {})
-
-        home_goals = r.get("home_goals") or 0
-        away_goals = r.get("away_goals") or 0
-        total_goals = home_goals + away_goals
-        is_live = bool(r.get("is_live"))
-        minute = r.get("elapsed_minute") or 0
-
-        # Garder les matchs en direct jusqu'à la 90e minute incluse
-        if is_live and minute > 90:
-            continue
-
-        mkts = []
-        for mk in r.get("markets") or []:
-            code = mk.get("market_code") or ""
-
-            # Exclure les marchés de buts déjà validés ou perdus en direct
-            if is_live:
-                if code == "O1.5" and total_goals >= 2:
-                    continue
-                if code == "O2.5" and total_goals >= 3:
-                    continue
-                if code == "O3.5" and total_goals >= 4:
-                    continue
-                if code == "U1.5" and total_goals >= 2:
-                    continue
-                if code == "U2.5" and total_goals >= 3:
-                    continue
-                if code == "U3.5" and total_goals >= 4:
-                    continue
-                if code == "BTTS Y" and home_goals >= 1 and away_goals >= 1:
-                    continue
-
-            betclic_odd = bk_odds.get("betclic", {}).get(code)
-            onexbet_odd = bk_odds.get("onexbet", {}).get(code)
-            if betclic_odd is None and onexbet_odd is None:
-                continue
-            prob = mk.get("model_prob")
-
-            mkts.append({
-                "code": code,
-                "label": mk.get("label"),
-                "betclic": betclic_odd,
-                "onexbet": onexbet_odd,
-                "prob": round(float(prob) * 100, 1) if prob is not None else None,
-            })
-        if not mkts:
-            continue
-        formatted.append({
-            "id": r.get("fixture_id"),
-            "leagueName": r.get("league_name"),
-            "leagueCountry": r.get("league_country"),
-            "home": home_team,
-            "away": away_team,
-            "kickoff": r.get("kickoff_utc"),
-            "isLive": is_live,
-            "finished": r.get("status_short") in ("FT", "AET", "PEN"),
-            "minute": minute,
-            "scoreHome": home_goals,
-            "scoreAway": away_goals,
-            "markets": mkts,
-        })
-    return formatted
-@app.get("/api/debug-odds")
-async def debug_odds():
     if not ODDS_API_KEY:
-        return {"error": "ODDS_API_KEY manquante"}
+        return []
+
+    cache_key = "sync_all_real_odds_v2"
+    cached = get_cache(cache_key, ttl_seconds=1200)  # cache 20 min
+    if cached is not None:
+        return cached
+
+    formatted = []
     async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(
-            f"{ODDS_API_BASE}/sports/upcoming/odds",
-            params={
-                "apiKey": ODDS_API_KEY,
-                "regions": "eu",
-                "bookmakers": "betclic_fr,onexbet",
-                "markets": "h2h,totals",
-                "oddsFormat": "decimal",
-            },
-        )
-    if resp.status_code != 200:
-        return {"status": resp.status_code, "body": resp.text[:300]}
-    events = resp.json()
-    sample = [
-        {
-            "sport": e.get("sport_key"),
-            "match": f"{e.get('home_team')} vs {e.get('away_team')}",
-            "bookmakers": [b.get("key") for b in e.get("bookmakers", [])],
-        }
-        for e in events[:10]
-    ]
-    return {"status": 200, "count": len(events), "sample": sample}
+        for sport_key in TOP_SOCCER_LEAGUES:
+            try:
+                resp = await client.get(
+                    f"{ODDS_API_BASE}/sports/{sport_key}/odds",
+                    params={
+                        "apiKey": ODDS_API_KEY,
+                        "regions": "eu",
+                        "bookmakers": "betclic_fr,onexbet",
+                        "markets": "h2h,totals",
+                        "oddsFormat": "decimal",
+                    },
+                )
+                if resp.status_code != 200:
+                    continue
+                events = resp.json()
+            except Exception:
+                continue
+
+            for ev in events:
+                home = ev.get("home_team") or ""
+                away = ev.get("away_team") or ""
+                by_bk: Dict[str, Dict[str, float]] = {}
+
+                for bk in ev.get("bookmakers", []):
+                    bk_key = bk.get("key", "")
+                    if bk_key not in ("betclic_fr", "onexbet"):
+                        continue
+                    target = "betclic" if bk_key == "betclic_fr" else "onexbet"
+                    parsed: Dict[str, float] = {}
+
+                    for mkt in bk.get("markets", []):
+                        if mkt.get("key") == "h2h":
+                            for out in mkt.get("outcomes", []):
+                                name = (out.get("name") or "").lower().strip()
+                                price = float(out.get("price") or 0)
+                                if price <= 1.0:
+                                    continue
+                                if name == home.lower().strip():
+                                    parsed["1"] = price
+                                elif name == away.lower().strip():
+                                    parsed["2"] = price
+                                else:
+                                    parsed["X"] = price
+                        elif mkt.get("key") == "totals":
+                            for out in mkt.get("outcomes", []):
+                                price = float(out.get("price") or 0)
+                                point = out.get("point")
+                                name = (out.get("name") or "").lower().strip()
+                                if price <= 1.0:
+                                    continue
+                                if name == "over" and point == 1.5:
+                                    parsed["O1.5"] = price
+                                elif name == "over" and point == 2.5:
+                                    parsed["O2.5"] = price
+                                elif name == "over" and point == 3.5:
+                                    parsed["O3.5"] = price
+                                elif name == "under" and point == 1.5:
+                                    parsed["U1.5"] = price
+                                elif name == "under" and point == 2.5:
+                                    parsed["U2.5"] = price
+                                elif name == "under" and point == 3.5:
+                                    parsed["U3.5"] = price
+
+                    if "1" in parsed and "X" in parsed:
+                        parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
+                    if "2" in parsed and "X" in parsed:
+                        parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
+
+                    if parsed:
+                        by_bk[target] = parsed
+
+                if not by_bk:
+                    continue
+
+                all_codes = sorted(
+                    set(by_bk.get("betclic", {}).keys()) | set(by_bk.get("onexbet", {}).keys())
+                )
+                mkts = []
+                for code in all_codes:
+                    bc = by_bk.get("betclic", {}).get(code)
+                    ox = by_bk.get("onexbet", {}).get(code)
+                    if bc is None and ox is None:
+                        continue
+                    mkts.append({
+                        "code": code,
+                        "label": None,
+                        "betclic": bc,
+                        "onexbet": ox,
+                        "prob": None,
+                    })
+
+                if not mkts:
+                    continue
+
+                formatted.append({
+                    "id": ev.get("id"),
+                    "leagueName": ev.get("sport_title") or sport_key,
+                    "leagueCountry": "",
+                    "home": home,
+                    "away": away,
+                    "kickoff": ev.get("commence_time"),
+                    "isLive": False,
+                    "finished": False,
+                    "minute": 0,
+                    "scoreHome": 0,
+                    "scoreAway": 0,
+                    "markets": mkts,
+                })
+
+    set_cache(cache_key, formatted)
+    return formatted

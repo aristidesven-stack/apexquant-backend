@@ -759,7 +759,7 @@ async def sync_all(days: int = 7, leagues: str = ""):
         return []
 
     # 1. Cotes réelles Betclic / 1xBet sur tous les sports actifs (cache 20 min)
-        odds_cache_key = f"the_odds_{leagues or 'default'}"
+    odds_cache_key = f"the_odds_{leagues or 'default'}"
     raw_events = get_cache(odds_cache_key, ttl_seconds=43200)
     if raw_events is None:
         raw_events = []

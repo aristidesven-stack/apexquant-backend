@@ -721,9 +721,10 @@ async def sync_all(days: int = 7):
                 if code == "BTTS Y" and home_goals >= 1 and away_goals >= 1:
                     continue
 
-            fallback_odd = mk.get("bookmaker_odds")
-            betclic_odd = bk_odds.get("betclic", {}).get(code, fallback_odd)
-            onexbet_odd = bk_odds.get("onexbet", {}).get(code, fallback_odd)
+            betclic_odd = bk_odds.get("betclic", {}).get(code)
+            onexbet_odd = bk_odds.get("onexbet", {}).get(code)
+            if betclic_odd is None and onexbet_odd is None:
+                continue
             prob = mk.get("model_prob")
 
             mkts.append({

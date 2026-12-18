@@ -788,7 +788,6 @@ async def sync_all(days: int = 7, leagues: str = ""):
                         raw_events.append(ev)
                 except Exception:
                     continue
-    if raw_events:
         set_cache(odds_cache_key, raw_events)
 
     # 2. Scores et minutes en direct (Football via API-Football)

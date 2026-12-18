@@ -737,7 +737,7 @@ async def available_leagues(days: int = 1):
                     if not ct:
                         continue
                     dt = datetime.fromisoformat(ct.replace("Z", "+00:00"))
-                    if dt <= limit:
+                    if now <= dt <= limit:
                         count += 1
                 if count > 0:
                     result.append({

@@ -751,3 +751,30 @@ async def sync_all(days: int = 7):
             "markets": mkts,
         })
     return formatted
+@app.get("/api/debug-odds")
+async def debug_odds():
+    if not ODDS_API_KEY:
+        return {"error": "ODDS_API_KEY manquante"}
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            f"{ODDS_API_BASE}/sports/upcoming/odds",
+            params={
+                "apiKey": ODDS_API_KEY,
+                "regions": "eu",
+                "bookmakers": "betclic_fr,onexbet",
+                "markets": "h2h,totals",
+                "oddsFormat": "decimal",
+            },
+        )
+    if resp.status_code != 200:
+        return {"status": resp.status_code, "body": resp.text[:300]}
+    events = resp.json()
+    sample = [
+        {
+            "sport": e.get("sport_key"),
+            "match": f"{e.get('home_team')} vs {e.get('away_team')}",
+            "bookmakers": [b.get("key") for b in e.get("bookmakers", [])],
+        }
+        for e in events[:10]
+    ]
+    return {"status": 200, "count": len(events), "sample": sample}

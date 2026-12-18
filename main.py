@@ -608,126 +608,199 @@ TOP_SOCCER_LEAGUES = [
 ]
 
 
+import re
+import unicodedata
+
+
+def _norm_team(name: str) -> str:
+    s = unicodedata.normalize("NFKD", (name or "").lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    stop = {"fc", "cf", "sc", "ac", "as", "sv", "afc", "rc", "cd", "ud", "sd", "fk", "sk", "bc", "club"}
+    tokens = [t for t in s.split() if t and t not in stop]
+    return " ".join(tokens)
+
+
+def _find_live_info(home: str, away: str, live_list: list):
+    nh, na = _norm_team(home), _norm_team(away)
+    for lv in live_list:
+        lh, la = lv["nh"], lv["na"]
+        if (nh == lh and na == la) or (
+            nh and na and lh and la and (nh in lh or lh in nh) and (na in la or la in na)
+        ):
+            return lv
+    return None
+
+
 @app.get("/api/sync-all")
 async def sync_all(days: int = 7):
     if not ODDS_API_KEY:
         return []
 
-    cache_key = "sync_all_real_odds_v2"
-    cached = get_cache(cache_key, ttl_seconds=1200)  # cache 20 min
-    if cached is not None:
-        return cached
+    # 1. Cotes réelles Betclic / 1xBet (cache 20 min pour préserver le quota)
+    odds_cache_key = "the_odds_raw_soccer_v1"
+    raw_events = get_cache(odds_cache_key, ttl_seconds=1200)
+    if raw_events is None:
+        raw_events = []
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for sport_key in TOP_SOCCER_LEAGUES:
+                try:
+                    resp = await client.get(
+                        f"{ODDS_API_BASE}/sports/{sport_key}/odds",
+                        params={
+                            "apiKey": ODDS_API_KEY,
+                            "regions": "eu",
+                            "bookmakers": "betclic_fr,onexbet",
+                            "markets": "h2h,totals",
+                            "oddsFormat": "decimal",
+                        },
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    for ev in resp.json():
+                        ev["_sport_key"] = sport_key
+                        raw_events.append(ev)
+                except Exception:
+                    continue
+        set_cache(odds_cache_key, raw_events)
+
+    # 2. Scores et minutes en direct via API-Football
+    live_list = []
+    try:
+        live_matches = await get_matches(mode="live", timezone=DEFAULT_TIMEZONE)
+        for item in live_matches:
+            r = (
+                item.model_dump()
+                if hasattr(item, "model_dump")
+                else (item.dict() if hasattr(item, "dict") else dict(item))
+            )
+            if not r.get("is_live"):
+                continue
+            live_list.append({
+                "nh": _norm_team(r.get("home_team") or ""),
+                "na": _norm_team(r.get("away_team") or ""),
+                "minute": int(r.get("elapsed_minute") or 0),
+                "scoreHome": int(r.get("home_goals") or 0),
+                "scoreAway": int(r.get("away_goals") or 0),
+                "finished": r.get("status_short") in ("FT", "AET", "PEN"),
+            })
+    except Exception:
+        live_list = []
 
     formatted = []
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        for sport_key in TOP_SOCCER_LEAGUES:
-            try:
-                resp = await client.get(
-                    f"{ODDS_API_BASE}/sports/{sport_key}/odds",
-                    params={
-                        "apiKey": ODDS_API_KEY,
-                        "regions": "eu",
-                        "bookmakers": "betclic_fr,onexbet",
-                        "markets": "h2h,totals",
-                        "oddsFormat": "decimal",
-                    },
-                )
-                if resp.status_code != 200:
-                    continue
-                events = resp.json()
-            except Exception:
+    for ev in raw_events:
+        home = ev.get("home_team") or ""
+        away = ev.get("away_team") or ""
+        sport_key = ev.get("_sport_key") or ""
+
+        live_info = _find_live_info(home, away, live_list)
+        is_live = live_info is not None and not live_info["finished"]
+        minute = live_info["minute"] if live_info else 0
+        home_goals = live_info["scoreHome"] if live_info else 0
+        away_goals = live_info["scoreAway"] if live_info else 0
+        total_goals = home_goals + away_goals
+        finished = live_info["finished"] if live_info else False
+
+        # Garder les matchs en direct jusqu'à la 90e minute incluse
+        if is_live and minute > 90:
+            continue
+
+        by_bk: Dict[str, Dict[str, float]] = {}
+        for bk in ev.get("bookmakers", []):
+            bk_key = bk.get("key", "")
+            if bk_key not in ("betclic_fr", "onexbet"):
                 continue
+            target = "betclic" if bk_key == "betclic_fr" else "onexbet"
+            parsed: Dict[str, float] = {}
 
-            for ev in events:
-                home = ev.get("home_team") or ""
-                away = ev.get("away_team") or ""
-                by_bk: Dict[str, Dict[str, float]] = {}
+            for mkt in bk.get("markets", []):
+                if mkt.get("key") == "h2h":
+                    for out in mkt.get("outcomes", []):
+                        name = (out.get("name") or "").lower().strip()
+                        price = float(out.get("price") or 0)
+                        if price <= 1.0:
+                            continue
+                        if name == home.lower().strip():
+                            parsed["1"] = price
+                        elif name == away.lower().strip():
+                            parsed["2"] = price
+                        else:
+                            parsed["X"] = price
+                elif mkt.get("key") == "totals":
+                    for out in mkt.get("outcomes", []):
+                        price = float(out.get("price") or 0)
+                        point = out.get("point")
+                        name = (out.get("name") or "").lower().strip()
+                        if price <= 1.0:
+                            continue
+                        if name == "over" and point == 1.5:
+                            parsed["O1.5"] = price
+                        elif name == "over" and point == 2.5:
+                            parsed["O2.5"] = price
+                        elif name == "over" and point == 3.5:
+                            parsed["O3.5"] = price
+                        elif name == "under" and point == 1.5:
+                            parsed["U1.5"] = price
+                        elif name == "under" and point == 2.5:
+                            parsed["U2.5"] = price
+                        elif name == "under" and point == 3.5:
+                            parsed["U3.5"] = price
 
-                for bk in ev.get("bookmakers", []):
-                    bk_key = bk.get("key", "")
-                    if bk_key not in ("betclic_fr", "onexbet"):
-                        continue
-                    target = "betclic" if bk_key == "betclic_fr" else "onexbet"
-                    parsed: Dict[str, float] = {}
+            if "1" in parsed and "X" in parsed:
+                parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
+            if "2" in parsed and "X" in parsed:
+                parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
 
-                    for mkt in bk.get("markets", []):
-                        if mkt.get("key") == "h2h":
-                            for out in mkt.get("outcomes", []):
-                                name = (out.get("name") or "").lower().strip()
-                                price = float(out.get("price") or 0)
-                                if price <= 1.0:
-                                    continue
-                                if name == home.lower().strip():
-                                    parsed["1"] = price
-                                elif name == away.lower().strip():
-                                    parsed["2"] = price
-                                else:
-                                    parsed["X"] = price
-                        elif mkt.get("key") == "totals":
-                            for out in mkt.get("outcomes", []):
-                                price = float(out.get("price") or 0)
-                                point = out.get("point")
-                                name = (out.get("name") or "").lower().strip()
-                                if price <= 1.0:
-                                    continue
-                                if name == "over" and point == 1.5:
-                                    parsed["O1.5"] = price
-                                elif name == "over" and point == 2.5:
-                                    parsed["O2.5"] = price
-                                elif name == "over" and point == 3.5:
-                                    parsed["O3.5"] = price
-                                elif name == "under" and point == 1.5:
-                                    parsed["U1.5"] = price
-                                elif name == "under" and point == 2.5:
-                                    parsed["U2.5"] = price
-                                elif name == "under" and point == 3.5:
-                                    parsed["U3.5"] = price
+            if parsed:
+                by_bk[target] = parsed
 
-                    if "1" in parsed and "X" in parsed:
-                        parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
-                    if "2" in parsed and "X" in parsed:
-                        parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
+        if not by_bk:
+            continue
 
-                    if parsed:
-                        by_bk[target] = parsed
-
-                if not by_bk:
+        all_codes = sorted(
+            set(by_bk.get("betclic", {}).keys()) | set(by_bk.get("onexbet", {}).keys())
+        )
+        mkts = []
+        for code in all_codes:
+            # Exclure les marchés de buts déjà validés ou perdus en direct
+            if is_live:
+                if code in ("O1.5", "U1.5") and total_goals >= 2:
+                    continue
+                if code in ("O2.5", "U2.5") and total_goals >= 3:
+                    continue
+                if code in ("O3.5", "U3.5") and total_goals >= 4:
+                    continue
+                if code == "BTTS Y" and home_goals >= 1 and away_goals >= 1:
                     continue
 
-                all_codes = sorted(
-                    set(by_bk.get("betclic", {}).keys()) | set(by_bk.get("onexbet", {}).keys())
-                )
-                mkts = []
-                for code in all_codes:
-                    bc = by_bk.get("betclic", {}).get(code)
-                    ox = by_bk.get("onexbet", {}).get(code)
-                    if bc is None and ox is None:
-                        continue
-                    mkts.append({
-                        "code": code,
-                        "label": None,
-                        "betclic": bc,
-                        "onexbet": ox,
-                        "prob": None,
-                    })
+            bc = by_bk.get("betclic", {}).get(code)
+            ox = by_bk.get("onexbet", {}).get(code)
+            if bc is None and ox is None:
+                continue
+            mkts.append({
+                "code": code,
+                "label": None,
+                "betclic": bc,
+                "onexbet": ox,
+                "prob": None,
+            })
 
-                if not mkts:
-                    continue
+        if not mkts:
+            continue
 
-                formatted.append({
-                    "id": ev.get("id"),
-                    "leagueName": ev.get("sport_title") or sport_key,
-                    "leagueCountry": "",
-                    "home": home,
-                    "away": away,
-                    "kickoff": ev.get("commence_time"),
-                    "isLive": False,
-                    "finished": False,
-                    "minute": 0,
-                    "scoreHome": 0,
-                    "scoreAway": 0,
-                    "markets": mkts,
-                })
+        formatted.append({
+            "id": ev.get("id"),
+            "leagueName": ev.get("sport_title") or sport_key,
+            "leagueCountry": "",
+            "home": home,
+            "away": away,
+            "kickoff": ev.get("commence_time"),
+            "isLive": is_live,
+            "finished": finished,
+            "minute": minute,
+            "scoreHome": home_goals,
+            "scoreAway": away_goals,
+            "markets": mkts,
+        })
 
-    set_cache(cache_key, formatted)
     return formatted

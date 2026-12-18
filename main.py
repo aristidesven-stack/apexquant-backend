@@ -653,7 +653,7 @@ async def fetch_active_sports(client: httpx.AsyncClient) -> List[str]:
         keys = []
 
     # Limite de sécurité pour préserver votre quota mensuel
-    keys = keys[:35]
+    keys = keys[:8]
     if keys:
         set_cache(cache_key, keys)
     return keys
@@ -697,7 +697,7 @@ async def sync_all(days: int = 7):
 
     # 1. Cotes réelles Betclic / 1xBet sur tous les sports actifs (cache 20 min)
     odds_cache_key = "the_odds_multisport_v1"
-    raw_events = get_cache(odds_cache_key, ttl_seconds=1200)
+    raw_events = get_cache(odds_cache_key, ttl_seconds=43200)
     if raw_events is None:
         raw_events = []
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -710,7 +710,7 @@ async def sync_all(days: int = 7):
                             "apiKey": ODDS_API_KEY,
                             "regions": "eu",
                             "bookmakers": "betclic_fr,onexbet",
-                            "markets": "h2h,totals",
+                            "markets": "h2h",
                             "oddsFormat": "decimal",
                         },
                     )

@@ -690,18 +690,84 @@ def _find_live_info(home: str, away: str, live_list: list):
         if nh == lh and na == la:
             return lv
     return None
+
+@app.get("/api/available-leagues")
+async def available_leagues(days: int = 1):
+    """Liste GRATUITE (0 crédit) des championnats qui ont des matchs prévus."""
+    if not ODDS_API_KEY:
+        return {"leagues": []}
+
+    cache_key = f"avail_leagues_{days}"
+    cached = get_cache(cache_key, ttl_seconds=3600)
+    if cached is not None:
+        return {"leagues": cached}
+
+    now = datetime.now(timezone.utc)
+    limit = now + timedelta(days=days)
+    result = []
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        # 0 crédit : liste des sports actifs
+        s_resp = await client.get(
+            f"{ODDS_API_BASE}/sports",
+            params={"apiKey": ODDS_API_KEY},
+        )
+        if s_resp.status_code != 200:
+            return {"leagues": []}
+        active = [
+            s for s in s_resp.json()
+            if s.get("active") and not s.get("has_outrights")
+        ]
+
+        # 0 crédit : compte les matchs par championnat sur la période
+        for sp in active:
+            key = sp["key"]
+            try:
+                e_resp = await client.get(
+                    f"{ODDS_API_BASE}/sports/{key}/events",
+                    params={"apiKey": ODDS_API_KEY},
+                )
+                if e_resp.status_code != 200:
+                    continue
+                events = e_resp.json()
+                count = 0
+                for ev in events:
+                    ct = ev.get("commence_time")
+                    if not ct:
+                        continue
+                    dt = datetime.fromisoformat(ct.replace("Z", "+00:00"))
+                    if dt <= limit:
+                        count += 1
+                if count > 0:
+                    result.append({
+                        "key": key,
+                        "title": sp.get("title", key),
+                        "group": sp.get("group", ""),
+                        "count": count,
+                    })
+            except Exception:
+                continue
+
+    result.sort(key=lambda x: (-x["count"], x["group"], x["title"]))
+    if result:
+        set_cache(cache_key, result)
+    return {"leagues": result}
 @app.get("/api/sync-all")
-async def sync_all(days: int = 7):
+async def sync_all(days: int = 7, leagues: str = ""):
     if not ODDS_API_KEY:
         return []
 
     # 1. Cotes réelles Betclic / 1xBet sur tous les sports actifs (cache 20 min)
-    odds_cache_key = "the_odds_multisport_v1"
+        odds_cache_key = f"the_odds_{leagues or 'default'}"
     raw_events = get_cache(odds_cache_key, ttl_seconds=43200)
     if raw_events is None:
         raw_events = []
         async with httpx.AsyncClient(timeout=15.0) as client:
-            sport_keys = await fetch_active_sports(client)
+            selected = [x.strip() for x in leagues.split(",") if x.strip()][:8]
+            if selected:
+                sport_keys = selected
+            else:
+                sport_keys = await fetch_active_sports(client)
             for sport_key in sport_keys:
                 try:
                     resp = await client.get(

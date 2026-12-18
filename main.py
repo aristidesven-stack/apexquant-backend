@@ -612,6 +612,15 @@ import re
 import unicodedata
 
 
+import re
+import unicodedata
+
+
+_YOUTH_OR_WOMEN_RE = re.compile(
+    r"\b(u17|u18|u19|u20|u21|u23|17|18|19|20|21|23|youth|junior|juniors|reserve|reserves|women|woman|fem|feminine|ladies|w)\b"
+)
+
+
 def _norm_team(name: str) -> str:
     s = unicodedata.normalize("NFKD", (name or "").lower())
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
@@ -621,13 +630,20 @@ def _norm_team(name: str) -> str:
     return " ".join(tokens)
 
 
+def _team_tags(norm_name: str) -> set:
+    return set(_YOUTH_OR_WOMEN_RE.findall(norm_name))
+
+
 def _find_live_info(home: str, away: str, live_list: list):
     nh, na = _norm_team(home), _norm_team(away)
+    th, ta = _team_tags(nh), _team_tags(na)
+
     for lv in live_list:
         lh, la = lv["nh"], lv["na"]
-        if (nh == lh and na == la) or (
-            nh and na and lh and la and (nh in lh or lh in nh) and (na in la or la in na)
-        ):
+        # Refuser toute correspondance si l'une est U19/réserve/féminine et pas l'autre
+        if th != _team_tags(lh) or ta != _team_tags(la):
+            continue
+        if nh == lh and na == la:
             return lv
     return None
 

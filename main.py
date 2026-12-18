@@ -298,7 +298,7 @@ async def fetch_odds_map() -> Dict[str, Dict[str, float]]:
         return {}
 
     cache_key = "the_odds_upcoming"
-    cached = get_cache(cache_key, ttl_seconds=120)
+    cached = get_cache(cache_key, ttl_seconds=43200)
     if cached is not None:
         return cached
 

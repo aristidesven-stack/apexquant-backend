@@ -591,12 +591,105 @@ async def optimize_ticket(req: TicketRequest):
         legs=legs,
     )
     
+async def fetch_split_bookmaker_odds() -> Dict[str, Dict[str, Dict[str, float]]]:
+    """Récupère séparément les cotes Betclic et 1xBet (cache 20 min)."""
+    if not ODDS_API_KEY:
+        return {}
+
+    cache_key = "the_odds_split_bk"
+    cached = get_cache(cache_key, ttl_seconds=1200)
+    if cached is not None:
+        return cached
+
+    split_lookup: Dict[str, Dict[str, Dict[str, float]]] = {}
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            f"{ODDS_API_BASE}/sports/upcoming/odds",
+            params={
+                "apiKey": ODDS_API_KEY,
+                "regions": "eu",
+                "bookmakers": "betclic_fr,onexbet",
+                "markets": "h2h,totals",
+                "oddsFormat": "decimal",
+            },
+        )
+        if resp.status_code != 200:
+            return {}
+
+        for event in resp.json():
+            home = event.get("home_team", "").lower().strip()
+            away = event.get("away_team", "").lower().strip()
+            key = f"{home}_vs_{away}"
+            by_bk: Dict[str, Dict[str, float]] = {}
+
+            for bk in event.get("bookmakers", []):
+                bk_key = bk.get("key", "")
+                if bk_key not in ("betclic_fr", "onexbet"):
+                    continue
+                target = "betclic" if bk_key == "betclic_fr" else "onexbet"
+                parsed: Dict[str, float] = {}
+
+                for mkt in bk.get("markets", []):
+                    if mkt.get("key") == "h2h":
+                        for out in mkt.get("outcomes", []):
+                            name = out.get("name", "").lower().strip()
+                            price = float(out.get("price", 0) or 0)
+                            if price <= 1.0:
+                                continue
+                            if name == home:
+                                parsed["1"] = price
+                            elif name == away:
+                                parsed["2"] = price
+                            else:
+                                parsed["X"] = price
+                    elif mkt.get("key") == "totals":
+                        for out in mkt.get("outcomes", []):
+                            price = float(out.get("price", 0) or 0)
+                            point = out.get("point")
+                            name = out.get("name", "").lower().strip()
+                            if price <= 1.0:
+                                continue
+                            if name == "over" and point == 1.5:
+                                parsed["O1.5"] = price
+                            elif name == "over" and point == 2.5:
+                                parsed["O2.5"] = price
+                            elif name == "over" and point == 3.5:
+                                parsed["O3.5"] = price
+                            elif name == "under" and point == 1.5:
+                                parsed["U1.5"] = price
+                            elif name == "under" and point == 2.5:
+                                parsed["U2.5"] = price
+                            elif name == "under" and point == 3.5:
+                                parsed["U3.5"] = price
+
+                if "1" in parsed and "X" in parsed:
+                    parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
+                if "2" in parsed and "X" in parsed:
+                    parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
+
+                if parsed:
+                    by_bk[target] = parsed
+
+            if by_bk:
+                split_lookup[key] = by_bk
+
+    set_cache(cache_key, split_lookup)
+    return split_lookup
+
+
 @app.get("/api/sync-all")
 async def sync_all(days: int = 7):
     matches = await get_matches(mode="week", timezone=DEFAULT_TIMEZONE)
+    split_odds_map = await fetch_split_bookmaker_odds()
     formatted = []
+
     for item in matches:
         r = item.model_dump() if hasattr(item, "model_dump") else (item.dict() if hasattr(item, "dict") else dict(item))
+        home_team = r.get("home_team") or ""
+        away_team = r.get("away_team") or ""
+        lookup_key = f"{home_team.lower().strip()}_vs_{away_team.lower().strip()}"
+        bk_odds = split_odds_map.get(lookup_key, {})
+
         home_goals = r.get("home_goals") or 0
         away_goals = r.get("away_goals") or 0
         total_goals = home_goals + away_goals
@@ -628,13 +721,16 @@ async def sync_all(days: int = 7):
                 if code == "BTTS Y" and home_goals >= 1 and away_goals >= 1:
                     continue
 
-            odd = mk.get("bookmaker_odds")
+            fallback_odd = mk.get("bookmaker_odds")
+            betclic_odd = bk_odds.get("betclic", {}).get(code, fallback_odd)
+            onexbet_odd = bk_odds.get("onexbet", {}).get(code, fallback_odd)
             prob = mk.get("model_prob")
+
             mkts.append({
                 "code": code,
                 "label": mk.get("label"),
-                "betclic": odd,
-                "onexbet": odd,
+                "betclic": betclic_odd,
+                "onexbet": onexbet_odd,
                 "prob": round(float(prob) * 100, 1) if prob is not None else None,
             })
 
@@ -642,8 +738,8 @@ async def sync_all(days: int = 7):
             "id": r.get("fixture_id"),
             "leagueName": r.get("league_name"),
             "leagueCountry": r.get("league_country"),
-            "home": r.get("home_team"),
-            "away": r.get("away_team"),
+            "home": home_team,
+            "away": away_team,
             "kickoff": r.get("kickoff_utc"),
             "isLive": is_live,
             "finished": r.get("status_short") in ("FT", "AET", "PEN"),

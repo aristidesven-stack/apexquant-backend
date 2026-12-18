@@ -591,57 +591,72 @@ async def optimize_ticket(req: TicketRequest):
         legs=legs,
     )
     
-TOP_SOCCER_LEAGUES = [
-    "soccer_epl",
-    "soccer_france_ligue_one",
-    "soccer_spain_la_liga",
-    "soccer_italy_serie_a",
-    "soccer_germany_bundesliga",
-    "soccer_uefa_champs_league",
-    "soccer_uefa_europa_league",
-    "soccer_uefa_europa_conference_league",
-    "soccer_portugal_primeira_liga",
-    "soccer_netherlands_eredivisie",
-    "soccer_belgium_first_div",
-    "soccer_turkey_super_league",
-    "soccer_saudi_arabia_pro_league",
-]
-
-
-import re
-import unicodedata
-
-
-_YOUTH_OR_WOMEN_RE = re.compile(
-    r"\b(u17|u18|u19|u20|u21|u23|17|18|19|20|21|23|youth|junior|juniors|reserve|reserves|women|woman|fem|feminine|ladies|w)\b"
+SUPPORTED_SPORT_PREFIXES = (
+    "soccer_",
+    "tennis_",
+    "basketball_",
+    "volleyball_",
+    "icehockey_",
+    "handball_",
+    "rugby",
+    "americanfootball_",
+    "baseball_",
+    "mma_",
+    "boxing_",
 )
 
 
-def _norm_team(name: str) -> str:
-    s = unicodedata.normalize("NFKD", (name or "").lower())
-    s = "".join(ch for ch in s if not unicodedata.combining(ch))
-    s = re.sub(r"[^a-z0-9\s]", " ", s)
-    stop = {"fc", "cf", "sc", "ac", "as", "sv", "afc", "rc", "cd", "ud", "sd", "fk", "sk", "bc", "club"}
-    tokens = [t for t in s.split() if t and t not in stop]
-    return " ".join(tokens)
+def _sport_label(sport_key: str) -> str:
+    sk = (sport_key or "").lower()
+    if sk.startswith("soccer_"):
+        return "Football"
+    if sk.startswith("tennis_"):
+        return "Tennis"
+    if sk.startswith("basketball_"):
+        return "Basketball"
+    if sk.startswith("volleyball_"):
+        return "Volleyball"
+    if sk.startswith("icehockey_"):
+        return "Hockey"
+    if sk.startswith("handball_"):
+        return "Handball"
+    if sk.startswith("rugby"):
+        return "Rugby"
+    if sk.startswith("americanfootball_"):
+        return "Football US"
+    if sk.startswith("baseball_"):
+        return "Baseball"
+    if sk.startswith(("mma_", "boxing_")):
+        return "Combat"
+    return "Autre"
 
 
-def _team_tags(norm_name: str) -> set:
-    return set(_YOUTH_OR_WOMEN_RE.findall(norm_name))
+async def fetch_active_sports(client: httpx.AsyncClient) -> List[str]:
+    """Récupère la liste des ligues actives (cache 6h pour économiser le quota)."""
+    cache_key = "the_odds_active_sports_v1"
+    cached = get_cache(cache_key, ttl_seconds=21600)
+    if cached is not None:
+        return cached
 
+    keys: List[str] = []
+    try:
+        resp = await client.get(
+            f"{ODDS_API_BASE}/sports",
+            params={"apiKey": ODDS_API_KEY},
+        )
+        if resp.status_code == 200:
+            for sp in resp.json():
+                k = sp.get("key", "")
+                if sp.get("active") and k.startswith(SUPPORTED_SPORT_PREFIXES):
+                    keys.append(k)
+    except Exception:
+        keys = []
 
-def _find_live_info(home: str, away: str, live_list: list):
-    nh, na = _norm_team(home), _norm_team(away)
-    th, ta = _team_tags(nh), _team_tags(na)
-
-    for lv in live_list:
-        lh, la = lv["nh"], lv["na"]
-        # Refuser toute correspondance si l'une est U19/réserve/féminine et pas l'autre
-        if th != _team_tags(lh) or ta != _team_tags(la):
-            continue
-        if nh == lh and na == la:
-            return lv
-    return None
+    # Limite de sécurité pour préserver votre quota mensuel
+    keys = keys[:35]
+    if keys:
+        set_cache(cache_key, keys)
+    return keys
 
 
 @app.get("/api/sync-all")
@@ -649,13 +664,14 @@ async def sync_all(days: int = 7):
     if not ODDS_API_KEY:
         return []
 
-    # 1. Cotes réelles Betclic / 1xBet (cache 20 min pour préserver le quota)
-    odds_cache_key = "the_odds_raw_soccer_v1"
+    # 1. Cotes réelles Betclic / 1xBet sur tous les sports actifs (cache 20 min)
+    odds_cache_key = "the_odds_multisport_v1"
     raw_events = get_cache(odds_cache_key, ttl_seconds=1200)
     if raw_events is None:
         raw_events = []
         async with httpx.AsyncClient(timeout=15.0) as client:
-            for sport_key in TOP_SOCCER_LEAGUES:
+            sport_keys = await fetch_active_sports(client)
+            for sport_key in sport_keys:
                 try:
                     resp = await client.get(
                         f"{ODDS_API_BASE}/sports/{sport_key}/odds",
@@ -676,7 +692,7 @@ async def sync_all(days: int = 7):
                     continue
         set_cache(odds_cache_key, raw_events)
 
-    # 2. Scores et minutes en direct via API-Football
+    # 2. Scores et minutes en direct (Football via API-Football)
     live_list = []
     try:
         live_matches = await get_matches(mode="live", timezone=DEFAULT_TIMEZONE)
@@ -704,8 +720,10 @@ async def sync_all(days: int = 7):
         home = ev.get("home_team") or ""
         away = ev.get("away_team") or ""
         sport_key = ev.get("_sport_key") or ""
+        sport_name = _sport_label(sport_key)
+        is_soccer = sport_key.startswith("soccer_")
 
-        live_info = _find_live_info(home, away, live_list)
+        live_info = _find_live_info(home, away, live_list) if is_soccer else None
         is_live = live_info is not None and not live_info["finished"]
         minute = live_info["minute"] if live_info else 0
         home_goals = live_info["scoreHome"] if live_info else 0
@@ -713,8 +731,7 @@ async def sync_all(days: int = 7):
         total_goals = home_goals + away_goals
         finished = live_info["finished"] if live_info else False
 
-        # Garder les matchs en direct jusqu'à la 90e minute incluse
-        if is_live and minute > 90:
+        if is_soccer and is_live and minute > 90:
             continue
 
         by_bk: Dict[str, Dict[str, float]] = {}
@@ -743,25 +760,22 @@ async def sync_all(days: int = 7):
                         price = float(out.get("price") or 0)
                         point = out.get("point")
                         name = (out.get("name") or "").lower().strip()
-                        if price <= 1.0:
+                        if price <= 1.0 or point is None:
                             continue
-                        if name == "over" and point == 1.5:
-                            parsed["O1.5"] = price
-                        elif name == "over" and point == 2.5:
-                            parsed["O2.5"] = price
-                        elif name == "over" and point == 3.5:
-                            parsed["O3.5"] = price
-                        elif name == "under" and point == 1.5:
-                            parsed["U1.5"] = price
-                        elif name == "under" and point == 2.5:
-                            parsed["U2.5"] = price
-                        elif name == "under" and point == 3.5:
-                            parsed["U3.5"] = price
+                        if is_soccer:
+                            if name == "over" and point in (1.5, 2.5, 3.5):
+                                parsed[f"O{point}"] = price
+                            elif name == "under" and point in (1.5, 2.5, 3.5):
+                                parsed[f"U{point}"] = price
+                        else:
+                            tag = "O" if name == "over" else "U"
+                            parsed[f"{tag}{point}"] = price
 
-            if "1" in parsed and "X" in parsed:
-                parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
-            if "2" in parsed and "X" in parsed:
-                parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
+            if is_soccer:
+                if "1" in parsed and "X" in parsed:
+                    parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
+                if "2" in parsed and "X" in parsed:
+                    parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
 
             if parsed:
                 by_bk[target] = parsed
@@ -774,15 +788,12 @@ async def sync_all(days: int = 7):
         )
         mkts = []
         for code in all_codes:
-            # Exclure les marchés de buts déjà validés ou perdus en direct
-            if is_live:
+            if is_soccer and is_live:
                 if code in ("O1.5", "U1.5") and total_goals >= 2:
                     continue
                 if code in ("O2.5", "U2.5") and total_goals >= 3:
                     continue
                 if code in ("O3.5", "U3.5") and total_goals >= 4:
-                    continue
-                if code == "BTTS Y" and home_goals >= 1 and away_goals >= 1:
                     continue
 
             bc = by_bk.get("betclic", {}).get(code)
@@ -802,6 +813,7 @@ async def sync_all(days: int = 7):
 
         formatted.append({
             "id": ev.get("id"),
+            "sport": sport_name,
             "leagueName": ev.get("sport_title") or sport_key,
             "leagueCountry": "",
             "home": home,

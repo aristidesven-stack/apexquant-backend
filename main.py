@@ -32,9 +32,9 @@ allow_headers=["*"],
 )
 _CACHE: Dict[str, Dict[str, Any]] = {}
 def get_cache(key: str, ttl_seconds: int) -> Optional[Any]:
-entry = _CACHE.get(key)
-if entry and (time.time() - entry["ts"] < ttl_seconds):
-return entry["data"]
+    entry = _CACHE.get(key)
+    if entry and (time.time() - entry["ts"] < ttl_seconds):
+        return entry["data"]
 return None
 def set_cache(key: str, data: Any) -> None:
 _CACHE[key] = {"ts": time.time(), "data": data}

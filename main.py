@@ -694,6 +694,7 @@ def _find_live_info(home: str, away: str, live_list: list):
 @app.get("/api/available-leagues")
 async def available_leagues(days: int = 1):
     """Liste GRATUITE (0 crédit) des championnats qui ont des matchs prévus."""
+        from datetime import datetime, timezone, timedelta
     if not ODDS_API_KEY:
         return {"leagues": []}
 

@@ -37,7 +37,7 @@ def get_cache(key: str, ttl_seconds: int) -> Optional[Any]:
         return entry["data"]
     return None
 def set_cache(key: str, data: Any) -> None:
-_CACHE[key] = {"ts": time.time(), "data": data}
+    _CACHE[key] = {"ts": time.time(), "data": data}
 ==============================================================================
 1. MODÈLES DE DONNÉES (PYDANTIC)
 ==============================================================================

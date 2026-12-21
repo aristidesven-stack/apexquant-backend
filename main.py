@@ -889,7 +889,7 @@ async def sync_all(days: int = 7, leagues: str = ""):
         finished = live_info["finished"] if live_info else False
 
         if is_soccer and is_live and minute > 90:
-        continue
+            continue
 
         async with httpx.AsyncClient(timeout=15.0) as form_client:
             home_form = await fetch_team_form(form_client, home) if (is_soccer and APIFOOTBALL_KEY) else None

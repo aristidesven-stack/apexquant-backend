@@ -960,6 +960,8 @@ async def sync_all(days: int = 7, leagues: str = ""):
                 continue
 
             prices = [p for p in (bc, ox) if p and p > 1.0]
+            if not prices:
+                continue
             base_prob = (sum(1.0 / p for p in prices) / len(prices)) * 95.0
             final_prob = _adjust_prob_with_form(base_prob, code, home_form, away_form) if is_soccer else round(min(97.0, base_prob), 1)
             mkts.append({

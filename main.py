@@ -818,17 +818,15 @@ async def sync_all(days: int = 7, leagues: str = ""):
         return []
 
     # 1. Cotes réelles Betclic / 1xBet sur tous les sports actifs (cache 20 min)
-    odds_cache_key = f"the_odds_{leagues or 'default'}"
-    raw_events = get_cache(odds_cache_key, ttl_seconds=43200)
-    if raw_events is None:
         raw_events = []
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            selected = [x.strip() for x in leagues.split(",") if x.strip()][:8]
-            if selected:
-                sport_keys = selected
-            else:
-                sport_keys = await fetch_active_sports(client)
-            for sport_key in sport_keys:
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        selected = [x.strip() for x in leagues.split(",") if x.strip()][:8]
+        sport_keys = selected if selected else await fetch_active_sports(client)
+        for sport_key in sport_keys:
+            sp_cache_key = f"the_odds_sp_{sport_key}"
+            sp_events = get_cache(sp_cache_key, ttl_seconds=43200)
+            if sp_events is None:
+                sp_events = []
                 try:
                     resp = await client.get(
                         f"{ODDS_API_BASE}/sports/{sport_key}/odds",
@@ -840,14 +838,14 @@ async def sync_all(days: int = 7, leagues: str = ""):
                             "oddsFormat": "decimal",
                         },
                     )
-                    if resp.status_code != 200:
-                        continue
-                    for ev in resp.json():
-                        ev["_sport_key"] = sport_key
-                        raw_events.append(ev)
+                    if resp.status_code == 200:
+                        for ev in resp.json():
+                            ev["_sport_key"] = sport_key
+                            sp_events.append(ev)
                 except Exception:
-                    continue
-        set_cache(odds_cache_key, raw_events)
+                    pass
+                set_cache(sp_cache_key, sp_events)
+            raw_events.extend(sp_events)
 
     # 2. Scores et minutes en direct (Football via API-Football)
     live_list = []

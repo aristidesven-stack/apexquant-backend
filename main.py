@@ -873,7 +873,8 @@ async def sync_all(days: int = 7, leagues: str = ""):
         live_list = []
 
     formatted = []
-    for ev in raw_events:
+    async with httpx.AsyncClient(timeout=15.0) as form_client:
+        for ev in raw_events:
         home = ev.get("home_team") or ""
         away = ev.get("away_team") or ""
         sport_key = ev.get("_sport_key") or ""
@@ -889,7 +890,10 @@ async def sync_all(days: int = 7, leagues: str = ""):
         finished = live_info["finished"] if live_info else False
 
         if is_soccer and is_live and minute > 90:
-            continue
+        continue
+
+        home_form = await fetch_team_form(form_client, home) if (is_soccer and APIFOOTBALL_KEY) else None
+        away_form = await fetch_team_form(form_client, away) if (is_soccer and APIFOOTBALL_KEY) else None
 
         by_bk: Dict[str, Dict[str, float]] = {}
         for bk in ev.get("bookmakers", []):
@@ -957,12 +961,16 @@ async def sync_all(days: int = 7, leagues: str = ""):
             ox = by_bk.get("onexbet", {}).get(code)
             if bc is None and ox is None:
                 continue
+
+            prices = [p for p in (bc, ox) if p and p > 1.0]
+            base_prob = (sum(1.0 / p for p in prices) / len(prices)) * 95.0
+            final_prob = _adjust_prob_with_form(base_prob, code, home_form, away_form) if is_soccer else round(min(97.0, base_prob), 1)
             mkts.append({
                 "code": code,
                 "label": None,
                 "betclic": bc,
                 "onexbet": ox,
-                "prob": None,
+                "prob": final_prob,
             })
 
         if not mkts:
@@ -975,6 +983,8 @@ async def sync_all(days: int = 7, leagues: str = ""):
             "leagueCountry": "",
             "home": home,
             "away": away,
+            "homeForm": home_form["form"] if home_form else None,
+            "awayForm": away_form["form"] if away_form else None,
             "kickoff": ev.get("commence_time"),
             "isLive": is_live,
             "finished": finished,

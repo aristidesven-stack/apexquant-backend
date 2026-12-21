@@ -163,6 +163,19 @@ class TicketLeg(BaseModel):
     model_prob_percent: float
     ev_percent: float
     confidence_score: int
+    
+    
+class CheckLegItem(BaseModel):
+    ticketId: str
+    legIdx: int
+    title: str
+    code: Optional[str] = ""
+    sport: Optional[str] = "Football"
+    date: Optional[str] = None
+
+
+class CheckResultsRequest(BaseModel):
+    legs: List[CheckLegItem]
 
 
 class OptimizedTicketResponse(BaseModel):
@@ -514,7 +527,24 @@ async def build_analyzed_matches(mode: str, timezone: str) -> List[AnalyzedMatch
 # ==============================================================================
 # 4. ENDPOINTS API (SCANNER + GÉNÉRATEUR DE COTE CIBLE)
 # ==============================================================================
-
+def _evaluate_pick(code: str, home_goals: int, away_goals: int) -> Optional[str]:
+    total = home_goals + away_goals
+    c = (code or "").upper().strip()
+    if c == "1": return "WON" if home_goals > away_goals else "LOST"
+    if c == "2": return "WON" if away_goals > home_goals else "LOST"
+    if c == "X": return "WON" if home_goals == away_goals else "LOST"
+    if c == "1X": return "WON" if home_goals >= away_goals else "LOST"
+    if c == "X2": return "WON" if away_goals >= home_goals else "LOST"
+    if c == "12": return "WON" if home_goals != away_goals else "LOST"
+    if c.startswith("O"):
+        try: return "WON" if total > float(c[1:]) else "LOST"
+        except Exception: return None
+    if c.startswith("U"):
+        try: return "WON" if total < float(c[1:]) else "LOST"
+        except Exception: return None
+    if c in ("BTTS", "BTTS_Y"):
+        return "WON" if (home_goals >= 1 and away_goals >= 1) else "LOST"
+    return None
 @app.get("/health")
 async def health_check():
     return {
@@ -523,7 +553,44 @@ async def health_check():
         "odds_api_configured": bool(ODDS_API_KEY),
         "timezone": DEFAULT_TIMEZONE,
     }
-
+@app.post("/api/check-results")
+async def check_results(req: CheckResultsRequest):
+    if not APIFOOTBALL_KEY:
+        return {"results": [], "message": "Clé APIFOOTBALL_KEY manquante."}
+    headers = {"x-apisports-key": APIFOOTBALL_KEY}
+    now = datetime.utcnow()
+    dates = {(now + timedelta(days=o)).strftime("%Y-%m-%d") for o in (-1, 0, 1)}
+    for leg in req.legs:
+        if leg.date: dates.add(leg.date[:10])
+    finished_matches = []
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for d_str in sorted(dates):
+            cache_key = f"af_ft_{d_str}"
+            day_data = get_cache(cache_key, ttl_seconds=600)
+            if day_data is None:
+                try:
+                    resp = await client.get(f"{APIFOOTBALL_BASE}/fixtures", headers=headers, params={"date": d_str, "timezone": DEFAULT_TIMEZONE})
+                    if resp.status_code != 200: continue
+                    day_data = resp.json().get("response", [])
+                    set_cache(cache_key, day_data)
+                except Exception: continue
+            for item in day_data:
+                if item.get("fixture", {}).get("status", {}).get("short", "") not in {"FT", "AET", "PEN"}: continue
+                g = item.get("goals", {})
+                if g.get("home") is None or g.get("away") is None: continue
+                t = item.get("teams", {})
+                finished_matches.append({"nh": _norm_team(t.get("home", {}).get("name") or ""), "na": _norm_team(t.get("away", {}).get("name") or ""), "gh": int(g["home"]), "ga": int(g["away"])})
+    results = []
+    for leg in req.legs:
+        if (leg.sport or "Football") != "Football": continue
+        parts = re.split(r"\s+vs\s+", leg.title or "", flags=re.IGNORECASE)
+        if len(parts) != 2: continue
+        nh, na = _norm_team(parts[0]), _norm_team(parts[1])
+        fm = next((m for m in finished_matches if (nh == m["nh"] and na == m["na"]) or ((nh in m["nh"] or m["nh"] in nh) and (na in m["na"] or m["na"] in na))), None)
+        if not fm: continue
+        v = _evaluate_pick(leg.code or "", fm["gh"], fm["ga"])
+        if v: results.append({"ticketId": leg.ticketId, "legIdx": leg.legIdx, "result": v, "score": f"{fm['gh']}-{fm['ga']}"})
+    return {"results": results, "checked": len(req.legs), "updated": len(results)}
 
 @app.get("/api/matches", response_model=List[AnalyzedMatch])
 async def get_matches(

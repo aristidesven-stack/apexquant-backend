@@ -891,9 +891,8 @@ async def sync_all(days: int = 7, leagues: str = ""):
         if is_soccer and is_live and minute > 90:
             continue
 
-        async with httpx.AsyncClient(timeout=15.0) as form_client:
-            home_form = await fetch_team_form(form_client, home) if (is_soccer and APIFOOTBALL_KEY) else None
-            away_form = await fetch_team_form(form_client, away) if (is_soccer and APIFOOTBALL_KEY) else None
+        home_form = None
+        away_form = None
 
         by_bk: Dict[str, Dict[str, float]] = {}
         for bk in ev.get("bookmakers", []):

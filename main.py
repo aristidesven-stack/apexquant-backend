@@ -818,7 +818,7 @@ async def sync_all(days: int = 7, leagues: str = ""):
         return []
 
     # 1. Cotes réelles Betclic / 1xBet sur tous les sports actifs (cache 20 min)
-        raw_events = []
+    raw_events = []
     async with httpx.AsyncClient(timeout=15.0) as client:
         selected = [x.strip() for x in leagues.split(",") if x.strip()][:8]
         sport_keys = selected if selected else await fetch_active_sports(client)

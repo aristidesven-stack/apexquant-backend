@@ -307,6 +307,65 @@ def compute_poisson_markets(
 # 3. CONNECTEURS API TEMPS RÉEL (API-FOOTBALL V3 & THE ODDS API V4)
 # ==============================================================================
 
+async def fetch_fixture_stats(client: httpx.AsyncClient, fixture_id: int) -> Optional[Dict[str, Any]]:
+    """Récupère TOUTES les stats du match en 1 seul appel API-Football."""
+    if not APIFOOTBALL_KEY or not fixture_id:
+        return None
+    cache_key = f"af_stats_{fixture_id}"
+    cached = get_cache(cache_key, ttl_seconds=86400)
+    if cached is not None:
+        return cached
+    headers = {"x-apisports-key": APIFOOTBALL_KEY}
+    try:
+        resp = await client.get(
+            f"{APIFOOTBALL_BASE}/fixtures/statistics",
+            headers=headers,
+            params={"fixture": fixture_id}
+        )
+        if resp.status_code != 200:
+            return None
+        teams_stats = resp.json().get("response", [])
+        if len(teams_stats) < 2:
+            return None
+
+        def _get(ts, stat_type):
+            for st in ts.get("statistics", []):
+                if st.get("type") == stat_type and st.get("value") is not None:
+                    v = str(st.get("value")).replace("%", "").strip()
+                    try:
+                        return int(float(v))
+                    except Exception:
+                        return 0
+            return 0
+
+        def _pair(stat_type):
+            h = _get(teams_stats[0], stat_type)
+            a = _get(teams_stats[1], stat_type)
+            return {"home": h, "away": a, "total": h + a}
+
+        yellow = _pair("Yellow Cards")
+        red = _pair("Red Cards")
+        data = {
+            "corners": _pair("Corner Kicks"),
+            "yellow": yellow,
+            "red": red,
+            "cards_total": yellow["total"] + red["total"],
+            "shots_on_goal": _pair("Shots on Goal"),
+            "total_shots": _pair("Total Shots"),
+            "blocked_shots": _pair("Blocked Shots"),
+            "possession": _pair("Ball Possession"),
+            "offsides": _pair("Offsides"),
+            "fouls": _pair("Fouls"),
+            "saves": _pair("Goalkeeper Saves"),
+            "passes_total": _pair("Total passes"),
+            "passes_pct": _pair("Passes %"),
+        }
+        set_cache(cache_key, data)
+        return data
+    except Exception:
+        return None
+
+
 async def fetch_api_football_fixtures(mode: str, timezone: str) -> List[Dict[str, Any]]:
     """
     Récupère les matchs réels depuis API-Football v3.
@@ -527,24 +586,87 @@ async def build_analyzed_matches(mode: str, timezone: str) -> List[AnalyzedMatch
 # ==============================================================================
 # 4. ENDPOINTS API (SCANNER + GÉNÉRATEUR DE COTE CIBLE)
 # ==============================================================================
-def _evaluate_pick(code: str, home_goals: int, away_goals: int) -> Optional[str]:
+def _evaluate_pick_with_stat(
+    code: str,
+    home_goals: int,
+    away_goals: int,
+    ht_home: Optional[int] = None,
+    ht_away: Optional[int] = None,
+    stats: Optional[Dict[str, Any]] = None,
+) -> tuple[Optional[str], str]:
     total = home_goals + away_goals
     c = (code or "").upper().strip()
-    if c == "1": return "WON" if home_goals > away_goals else "LOST"
-    if c == "2": return "WON" if away_goals > home_goals else "LOST"
-    if c == "X": return "WON" if home_goals == away_goals else "LOST"
-    if c == "1X": return "WON" if home_goals >= away_goals else "LOST"
-    if c == "X2": return "WON" if away_goals >= home_goals else "LOST"
-    if c == "12": return "WON" if home_goals != away_goals else "LOST"
+
+    if c == "1":
+        return ("WON" if home_goals > away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "2":
+        return ("WON" if away_goals > home_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "X":
+        return ("WON" if home_goals == away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "1X":
+        return ("WON" if home_goals >= away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "X2":
+        return ("WON" if away_goals >= home_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "12":
+        return ("WON" if home_goals != away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+
     if c.startswith("O"):
-        try: return "WON" if total > float(c[1:]) else "LOST"
-        except Exception: return None
+        try:
+            line = float(c[1:])
+            return ("WON" if total > line else "LOST"), f"{total} but(s) ({home_goals}-{away_goals})"
+        except Exception:
+            return None, ""
     if c.startswith("U"):
-        try: return "WON" if total < float(c[1:]) else "LOST"
-        except Exception: return None
+        try:
+            line = float(c[1:])
+            return ("WON" if total < line else "LOST"), f"{total} but(s) ({home_goals}-{away_goals})"
+        except Exception:
+            return None, ""
+
     if c in ("BTTS", "BTTS_Y"):
-        return "WON" if (home_goals >= 1 and away_goals >= 1) else "LOST"
-    return None
+        ok = (home_goals >= 1 and away_goals >= 1)
+        return ("WON" if ok else "LOST"), f"2 équipes marquent : {'Oui' if ok else 'Non'} ({home_goals}-{away_goals})"
+
+    if c.startswith("1H_O") and ht_home is not None and ht_away is not None:
+        try:
+            line = float(c[4:])
+            ht_tot = ht_home + ht_away
+            return ("WON" if ht_tot > line else "LOST"), f"1re MT : {ht_tot} but(s) ({ht_home}-{ht_away})"
+        except Exception:
+            return None, ""
+
+    if c.startswith("2H_O") and ht_home is not None and ht_away is not None:
+        try:
+            line = float(c[4:])
+            sh_h = max(0, home_goals - ht_home)
+            sh_a = max(0, away_goals - ht_away)
+            sh_tot = sh_h + sh_a
+            return ("WON" if sh_tot > line else "LOST"), f"2e MT : {sh_tot} but(s) ({sh_h}-{sh_a})"
+        except Exception:
+            return None, ""
+
+    if stats is not None:
+        stat_rules = [
+            ("COR_O", stats["corners"], "corners"),
+            ("CARD_O", {"total": stats["cards_total"], "home": stats["yellow"]["home"] + stats["red"]["home"], "away": stats["yellow"]["away"] + stats["red"]["away"]}, "cartons"),
+            ("YEL_O", stats["yellow"], "cartons jaunes"),
+            ("RED_O", stats["red"], "cartons rouges"),
+            ("SOT_O", stats["shots_on_goal"], "tirs cadrés"),
+            ("SHOT_O", stats["total_shots"], "tirs"),
+            ("OFF_O", stats["offsides"], "hors-jeu"),
+            ("FOUL_O", stats["fouls"], "fautes"),
+            ("SAVE_O", stats["saves"], "arrêts"),
+        ]
+        for prefix, sdata, lbl in stat_rules:
+            if c.startswith(prefix):
+                try:
+                    line = float(c[len(prefix):])
+                    return ("WON" if sdata["total"] > line else "LOST"), f"{sdata['total']} {lbl} ({sdata['home']}-{sdata['away']})"
+                except Exception:
+                    return None, ""
+
+    
+    return None, ""
 @app.get("/health")
 async def health_check():
     return {
@@ -579,7 +701,16 @@ async def check_results(req: CheckResultsRequest):
                 g = item.get("goals", {})
                 if g.get("home") is None or g.get("away") is None: continue
                 t = item.get("teams", {})
-                finished_matches.append({"nh": _norm_team(t.get("home", {}).get("name") or ""), "na": _norm_team(t.get("away", {}).get("name") or ""), "gh": int(g["home"]), "ga": int(g["away"])})
+                ht = (item.get("score") or {}).get("halftime") or {}
+                finished_matches.append({
+                    "fixture_id": item.get("fixture", {}).get("id"),
+                    "nh": _norm_team(t.get("home", {}).get("name") or ""),
+                    "na": _norm_team(t.get("away", {}).get("name") or ""),
+                    "gh": int(g["home"]),
+                    "ga": int(g["away"]),
+                    "ht_h": int(ht["home"]) if ht.get("home") is not None else None,
+                    "ht_a": int(ht["away"]) if ht.get("away") is not None else None,
+                })
     results = []
     for leg in req.legs:
         if (leg.sport or "Football") != "Football": continue
@@ -588,8 +719,28 @@ async def check_results(req: CheckResultsRequest):
         nh, na = _norm_team(parts[0]), _norm_team(parts[1])
         fm = next((m for m in finished_matches if (nh == m["nh"] and na == m["na"]) or ((nh in m["nh"] or m["nh"] in nh) and (na in m["na"] or m["na"] in na))), None)
         if not fm: continue
-        v = _evaluate_pick(leg.code or "", fm["gh"], fm["ga"])
-        if v: results.append({"ticketId": leg.ticketId, "legIdx": leg.legIdx, "result": v, "score": f"{fm['gh']}-{fm['ga']}"})
+        code_up = (leg.code or "").upper().strip()
+        stats_data = None
+        stat_prefixes = ("COR_", "CARD_", "YEL_", "RED_", "SOT_", "SHOT_", "OFF_", "FOUL_", "SAVE_")
+        if code_up.startswith(stat_prefixes) and fm.get("fixture_id"):
+            stats_data = await fetch_fixture_stats(client, fm["fixture_id"])
+
+        v, actual_stat = _evaluate_pick_with_stat(
+                code_up,
+                fm["gh"],
+                fm["ga"],
+                ht_home=fm.get("ht_h"),
+                ht_away=fm.get("ht_a"),
+                stats=stats_data,
+            )
+        if v:
+            results.append({
+                    "ticketId": leg.ticketId,
+                    "legIdx": leg.legIdx,
+                    "result": v,
+                    "score": f"{fm['gh']}-{fm['ga']}",
+                    "actualStat": actual_stat,
+            })
     return {"results": results, "checked": len(req.legs), "updated": len(results)}
 
 @app.get("/api/matches", response_model=List[AnalyzedMatch])

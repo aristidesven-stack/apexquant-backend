@@ -1031,17 +1031,25 @@ async def available_leagues(days: int = 1):
         set_cache(cache_key, result)
     return {"leagues": result}
 @app.get("/api/sync-all")
-async def sync_all(days: int = 7, leagues: str = ""):
+async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", totals_leagues: str = "", btts_leagues: str = ""):
     if not ODDS_API_KEY:
         return []
-
+    totals_set = {x.strip() for x in totals_leagues.split(",") if x.strip()}
+    btts_set = {x.strip() for x in btts_leagues.split(",") if x.strip()}
     # 1. Cotes réelles Betclic / 1xBet sur tous les sports actifs (cache 20 min)
     raw_events = []
     async with httpx.AsyncClient(timeout=15.0) as client:
         selected = [x.strip() for x in leagues.split(",") if x.strip()][:8]
         sport_keys = selected if selected else await fetch_active_sports(client)
         for sport_key in sport_keys:
-            sp_cache_key = f"the_odds_sp_{sport_key}"
+            req_mkts = ["h2h"]
+            if sport_key in totals_set or "totals" in markets:
+                req_mkts.append("totals")
+            if sport_key in btts_set or "btts" in markets:
+                req_mkts.append("btts")
+            mkt_str = ",".join(dict.fromkeys(req_mkts))
+
+            sp_cache_key = f"the_odds_sp_{sport_key}_{mkt_str}"
             sp_events = get_cache(sp_cache_key, ttl_seconds=43200)
             if sp_events is None:
                 sp_events = []
@@ -1052,7 +1060,7 @@ async def sync_all(days: int = 7, leagues: str = ""):
                             "apiKey": ODDS_API_KEY,
                             "regions": "eu",
                             
-                            "markets": "h2h",
+                             "markets": mkt_str,
                             "oddsFormat": "decimal",
                         },
                     )
@@ -1153,6 +1161,12 @@ async def sync_all(days: int = 7, leagues: str = ""):
                         else:
                             tag = "O" if name == "over" else "U"
                             parsed[f"{tag}{point}"] = price
+                elif mkt.get("key") == "btts" and is_soccer:
+                        for out in mkt.get("outcomes", []):
+                            name = (out.get("name") or "").lower().strip()
+                            price = float(out.get("price") or 0)
+                            if price > 1.0 and name in ("yes", "oui"):
+                                parsed["BTTS"] = price
 
             if is_soccer:
                 if "1" in parsed and "X" in parsed:

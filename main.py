@@ -1042,7 +1042,7 @@ async def sync_all(days: int = 7, leagues: str = ""):
         sport_keys = selected if selected else await fetch_active_sports(client)
         for sport_key in sport_keys:
             sp_cache_key = f"the_odds_sp_{sport_key}"
-            sp_events = get_cache(sp_cache_key, ttl_seconds=43200)
+            sp_events = get_cache(sp_cache_key, ttl_seconds=1800)
             if sp_events is None:
                 sp_events = []
                 try:
@@ -1051,7 +1051,7 @@ async def sync_all(days: int = 7, leagues: str = ""):
                         params={
                             "apiKey": ODDS_API_KEY,
                             "regions": "eu",
-                            "bookmakers": "betclic_fr,onexbet",
+                            
                             "markets": "h2h",
                             "oddsFormat": "decimal",
                         },
@@ -1113,9 +1113,16 @@ async def sync_all(days: int = 7, leagues: str = ""):
         by_bk: Dict[str, Dict[str, float]] = {}
         for bk in ev.get("bookmakers", []):
             bk_key = bk.get("key", "")
-            if bk_key not in ("betclic_fr", "onexbet"):
-                continue
-            target = "betclic" if bk_key == "betclic_fr" else "onexbet"
+            if bk_key == "betclic_fr":
+                    target = "betclic"
+            elif bk_key == "onexbet":
+                    target = "onexbet"
+            elif "betclic" not in by_bk:
+                    target = "betclic"
+            elif "onexbet" not in by_bk:
+                    target = "onexbet"
+            else:
+                    continue
             parsed: Dict[str, float] = {}
 
             for mkt in bk.get("markets", []):

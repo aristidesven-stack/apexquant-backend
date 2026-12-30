@@ -1087,7 +1087,7 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                                     "oddsFormat": "decimal",
                                 },
                             ) 
-                    if resp.status_code == 200:
+                        if resp.status_code == 200:
                         for ev in resp.json():
                             ev["_sport_key"] = sport_key
                             sp_events.append(ev)

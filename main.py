@@ -1177,10 +1177,10 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                         if price <= 1.0 or point is None:
                             continue
                         if is_soccer:
-                            if name == "over" and point in (1.5, 2.5, 3.5):
-                                parsed[f"O{point}"] = price
-                            elif name == "under" and point in (1.5, 2.5, 3.5):
-                                parsed[f"U{point}"] = price
+                        if name == "over" and float(point) in (0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5):
+                            parsed[f"O{point}"] = price
+                        elif name == "under" and float(point) in (0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5):
+                            parsed[f"U{point}"] = price
                         else:
                             tag = "O" if name == "over" else "U"
                             parsed[f"{tag}{point}"] = price
@@ -1190,7 +1190,8 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                             price = float(out.get("price") or 0)
                             if price > 1.0 and name in ("yes", "oui"):
                                 parsed["BTTS"] = price
-
+                            elif price > 1.0 and name in ("no", "non"):
+                                parsed["BTTS_N"] = price
             if is_soccer:
                 if "1" in parsed and "X" in parsed:
                     parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)

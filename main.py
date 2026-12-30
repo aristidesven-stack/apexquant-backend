@@ -975,13 +975,13 @@ async def available_leagues(days: int = 1):
     if not ODDS_API_KEY:
         return {"leagues": []}
 
-       cache_key = f"avail_leagues_v2_{days}"
+    cache_key = f"avail_leagues_v2_{days}"
     cached = get_cache(cache_key, ttl_seconds=3600)
     if cached is not None:
         return {"leagues": cached}
 
     now = datetime.now(timezone.utc)
-       limit = (now + timedelta(days=days)).replace(hour=23, minute=59, second=59) if days < 7 else None
+    limit = (now + timedelta(days=days)).replace(hour=23, minute=59, second=59) if days < 7 else None
     result = []
 
     async with httpx.AsyncClient(timeout=15.0) as client:

@@ -1063,7 +1063,19 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                              "markets": mkt_str,
                             "oddsFormat": "decimal",
                         },
-                    )
+                       )
+                    if resp.status_code != 200 and mkt_str != "h2h":
+                        fallback_mkt = "h2h,totals" if "totals" in req_mkts else "h2h"
+                        resp = await client.get(
+                            f"{ODDS_API_BASE}/sports/{sport_key}/odds",
+                            params={
+                                "apiKey": ODDS_API_KEY,
+                                "regions": "eu",
+                                "bookmakers": "betclic_fr,onexbet",
+                                "markets": fallback_mkt,
+                                "oddsFormat": "decimal",
+                            },
+                        ) 
                     if resp.status_code == 200:
                         for ev in resp.json():
                             ev["_sport_key"] = sport_key

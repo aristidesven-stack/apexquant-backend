@@ -1042,7 +1042,7 @@ async def sync_all(days: int = 7, leagues: str = ""):
         sport_keys = selected if selected else await fetch_active_sports(client)
         for sport_key in sport_keys:
             sp_cache_key = f"the_odds_sp_{sport_key}"
-            sp_events = get_cache(sp_cache_key, ttl_seconds=1800)
+            sp_events = get_cache(sp_cache_key, ttl_seconds=43200)
             if sp_events is None:
                 sp_events = []
                 try:

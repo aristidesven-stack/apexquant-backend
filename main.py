@@ -1088,9 +1088,9 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                                 },
                             ) 
                         if resp.status_code == 200:
-                        for ev in resp.json():
-                            ev["_sport_key"] = sport_key
-                            sp_events.append(ev)
+                            for ev in resp.json():
+                                ev["_sport_key"] = sport_key
+                                sp_events.append(ev)
                 except Exception:
                     pass
                 set_cache(sp_cache_key, sp_events)

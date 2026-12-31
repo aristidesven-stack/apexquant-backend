@@ -1191,7 +1191,7 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                 for item in results:
                     if isinstance(item, tuple):
                         forms_map[item[0]] = item[1]
-         for ev in raw_events:
+        for ev in raw_events:
             home = ev.get("home_team") or ""
             away = ev.get("away_team") or ""
             sport_key = ev.get("_sport_key") or ""

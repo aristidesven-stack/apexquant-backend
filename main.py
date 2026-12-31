@@ -1167,141 +1167,134 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
     except Exception:
         live_list = []
 
-    formatted = []
-    for ev in raw_events:
-        home = ev.get("home_team") or ""
-        away = ev.get("away_team") or ""
-        sport_key = ev.get("_sport_key") or ""
-        sport_name = _sport_label(sport_key)
-        is_soccer = sport_key.startswith("soccer_")
+        formatted = []
+    allowed_goal_lines = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5}
+    async with httpx.AsyncClient(timeout=15.0) as form_client:
+        for ev in raw_events:
+            home = ev.get("home_team") or ""
+            away = ev.get("away_team") or ""
+            sport_key = ev.get("_sport_key") or ""
+            sport_name = _sport_label(sport_key)
+            is_soccer = sport_key.startswith("soccer_")
 
-        live_info = _find_live_info(home, away, live_list) if is_soccer else None
-        is_live = live_info is not None and not live_info["finished"]
-        minute = live_info["minute"] if live_info else 0
-        home_goals = live_info["scoreHome"] if live_info else 0
-        away_goals = live_info["scoreAway"] if live_info else 0
-        total_goals = home_goals + away_goals
-        finished = live_info["finished"] if live_info else False
+            live_info = _find_live_info(home, away, live_list) if is_soccer else None
+            is_live = live_info is not None and not live_info["finished"]
+            minute = live_info["minute"] if live_info else 0
+            home_goals = live_info["scoreHome"] if live_info else 0
+            away_goals = live_info["scoreAway"] if live_info else 0
+            total_goals = home_goals + away_goals
+            finished = live_info["finished"] if live_info else False
 
-        if is_soccer and is_live and minute > 90:
-            continue
+            if is_soccer and is_live and minute > 90:
+                continue
 
-        home_form = None
-        away_form = None
+            home_form = await fetch_team_form(form_client, home) if (is_soccer and APIFOOTBALL_KEY) else None
+            away_form = await fetch_team_form(form_client, away) if (is_soccer and APIFOOTBALL_KEY) else None
 
-        by_bk: Dict[str, Dict[str, float]] = {}
-        for bk in ev.get("bookmakers", []):
-            bk_key = bk.get("key", "")
-            if bk_key == "betclic_fr":
-                    target = "betclic"
-            elif bk_key == "onexbet":
-                    target = "onexbet"
-            elif "betclic" not in by_bk:
-                    target = "betclic"
-            elif "onexbet" not in by_bk:
-                    target = "onexbet"
-            else:
+            by_bk: Dict[str, Dict[str, float]] = {}
+            for bk in ev.get("bookmakers", []):
+                bk_key = bk.get("key", "")
+                if bk_key not in ("betclic_fr", "onexbet"):
                     continue
-            parsed: Dict[str, float] = {}
+                target = "betclic" if bk_key == "betclic_fr" else "onexbet"
+                parsed: Dict[str, float] = {}
 
-            for mkt in bk.get("markets", []):
-                if mkt.get("key") == "h2h":
-                    for out in mkt.get("outcomes", []):
-                        name = (out.get("name") or "").lower().strip()
-                        price = float(out.get("price") or 0)
-                        if price <= 1.0:
-                            continue
-                        if name == home.lower().strip():
-                            parsed["1"] = price
-                        elif name == away.lower().strip():
-                            parsed["2"] = price
-                        else:
-                            parsed["X"] = price
-                elif mkt.get("key") == "totals":
-                    for out in mkt.get("outcomes", []):
-                        price = float(out.get("price") or 0)
-                        point = out.get("point")
-                        name = (out.get("name") or "").lower().strip()
-                        if price <= 1.0 or point is None:
-                            continue
-                        if is_soccer:
-                            if name == "over" and float(point) in (0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5):
-                                parsed[f"O{point}"] = price
-                            elif name == "under" and float(point) in (0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5):
-                                parsed[f"U{point}"] = price
-                        else:
-                            tag = "O" if name == "over" else "U"
-                            parsed[f"{tag}{point}"] = price
-                elif mkt.get("key") == "btts" and is_soccer:
+                for mkt in bk.get("markets", []):
+                    if mkt.get("key") == "h2h":
                         for out in mkt.get("outcomes", []):
                             name = (out.get("name") or "").lower().strip()
                             price = float(out.get("price") or 0)
-                            if price > 1.0 and name in ("yes", "oui"):
-                                parsed["BTTS"] = price
-                            elif price > 1.0 and name in ("no", "non"):
-                                parsed["BTTS_N"] = price
-            if is_soccer:
-                if "1" in parsed and "X" in parsed:
-                    parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
-                if "2" in parsed and "X" in parsed:
-                    parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
+                            if price <= 1.0:
+                                continue
+                            if name == home.lower().strip():
+                                parsed["1"] = price
+                            elif name == away.lower().strip():
+                                parsed["2"] = price
+                            else:
+                                parsed["X"] = price
+                    elif mkt.get("key") == "totals":
+                        for out in mkt.get("outcomes", []):
+                            price = float(out.get("price") or 0)
+                            point = out.get("point")
+                            name = (out.get("name") or "").lower().strip()
+                            if price <= 1.0 or point is None:
+                                continue
+                            if is_soccer:
+                                if float(point) in allowed_goal_lines:
+                                    if name == "over":
+                                        parsed[f"O{point}"] = price
+                                    elif name == "under":
+                                        parsed[f"U{point}"] = price
+                            else:
+                                tag = "O" if name == "over" else "U"
+                                parsed[f"{tag}{point}"] = price
+                    elif mkt.get("key") == "btts" and is_soccer:
+                        for out in mkt.get("outcomes", []):
+                            name = (out.get("name") or "").lower().strip()
+                            price = float(out.get("price") or 0)
+                            if price > 1.0:
+                                if name in ("yes", "oui"):
+                                    parsed["BTTS"] = price
+                                elif name in ("no", "non"):
+                                    parsed["BTTS_N"] = price
 
-            if parsed:
-                by_bk[target] = parsed
+                if is_soccer:
+                    if "1" in parsed and "X" in parsed:
+                        parsed["1X"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["X"]), 2)
+                    if "2" in parsed and "X" in parsed:
+                        parsed["X2"] = round(1.0 / (1.0 / parsed["2"] + 1.0 / parsed["X"]), 2)
+                    if "1" in parsed and "2" in parsed:
+                        parsed["12"] = round(1.0 / (1.0 / parsed["1"] + 1.0 / parsed["2"]), 2)
 
-        if not by_bk:
-            continue
+                if parsed:
+                    by_bk[target] = parsed
 
-        all_codes = sorted(
-            set(by_bk.get("betclic", {}).keys()) | set(by_bk.get("onexbet", {}).keys())
-        )
-        mkts = []
-        for code in all_codes:
-            if is_soccer and is_live:
-                if code in ("O1.5", "U1.5") and total_goals >= 2:
-                    continue
-                if code in ("O2.5", "U2.5") and total_goals >= 3:
-                    continue
-                if code in ("O3.5", "U3.5") and total_goals >= 4:
-                    continue
-
-            bc = by_bk.get("betclic", {}).get(code)
-            ox = by_bk.get("onexbet", {}).get(code)
-            if bc is None and ox is None:
+            if not by_bk:
                 continue
 
-            prices = [p for p in (bc, ox) if p and p > 1.0]
-            if not prices:
+            all_codes = sorted(set(by_bk.get("betclic", {}).keys()) | set(by_bk.get("onexbet", {}).keys()))
+            mkts = []
+            for code in all_codes:
+                if is_soccer and is_live:
+                    if code.startswith(("O", "U")):
+                        try:
+                            if total_goals >= float(code[1:]):
+                                continue
+                        except Exception:
+                            pass
+
+                bc = by_bk.get("betclic", {}).get(code)
+                ox = by_bk.get("onexbet", {}).get(code)
+                if bc is None and ox is None:
+                    continue
+
+                prices = [p for p in (bc, ox) if p and p > 1.0]
+                if not prices:
+                    continue
+                base_prob = (sum(1.0 / p for p in prices) / len(prices)) * 95.0
+                final_prob = _adjust_prob_with_form(base_prob, code, home_form, away_form) if is_soccer else round(min(97.0, base_prob), 1)
+
+                mkts.append({"code": code, "label": None, "betclic": bc, "onexbet": ox, "prob": final_prob})
+
+            if not mkts:
                 continue
-            base_prob = (sum(1.0 / p for p in prices) / len(prices)) * 95.0
-            final_prob = _adjust_prob_with_form(base_prob, code, home_form, away_form) if is_soccer else round(min(97.0, base_prob), 1)
-            mkts.append({
-                "code": code,
-                "label": None,
-                "betclic": bc,
-                "onexbet": ox,
-                "prob": final_prob,
+
+            formatted.append({
+                "id": ev.get("id"),
+                "sport": sport_name,
+                "leagueName": ev.get("sport_title") or sport_key,
+                "leagueCountry": "",
+                "home": home,
+                "away": away,
+                "homeForm": home_form["form"] if home_form else None,
+                "awayForm": away_form["form"] if away_form else None,
+                "kickoff": ev.get("commence_time"),
+                "isLive": is_live,
+                "finished": finished,
+                "minute": minute,
+                "scoreHome": home_goals,
+                "scoreAway": away_goals,
+                "markets": mkts,
             })
-
-        if not mkts:
-            continue
-
-        formatted.append({
-            "id": ev.get("id"),
-            "sport": sport_name,
-            "leagueName": ev.get("sport_title") or sport_key,
-            "leagueCountry": "",
-            "home": home,
-            "away": away,
-            "homeForm": home_form["form"] if home_form else None,
-            "awayForm": away_form["form"] if away_form else None,
-            "kickoff": ev.get("commence_time"),
-            "isLive": is_live,
-            "finished": finished,
-            "minute": minute,
-            "scoreHome": home_goals,
-            "scoreAway": away_goals,
-            "markets": mkts,
-        })
 
     return formatted

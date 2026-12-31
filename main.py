@@ -1316,6 +1316,6 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                 "scoreHome": home_goals,
                 "scoreAway": away_goals,
                 "markets": mkts,
-    })
+       })
 
-return formatted
+    return formatted

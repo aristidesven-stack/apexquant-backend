@@ -742,7 +742,14 @@ async def check_results(req: CheckResultsRequest):
                     "actualStat": actual_stat,
             })
     return {"results": results, "checked": len(req.legs), "updated": len(results)}
-
+@app.get("/health")
+async def health_check():
+    return {
+        "status": "online",
+        "apifootball_configured": bool(APIFOOTBALL_KEY),
+        "odds_api_configured": bool(ODDS_API_KEY),
+        "timezone": DEFAULT_TIMEZONE,
+    }
 @app.get("/api/matches", response_model=List[AnalyzedMatch])
 async def get_matches(
     mode: Literal["live", "today", "week"] = Query(default="today"),

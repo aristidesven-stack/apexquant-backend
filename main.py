@@ -258,7 +258,6 @@ async def fetch_team_form(client: httpx.AsyncClient, team_name: str) -> Optional
                 params={"search": team_name}
             )
             if t_resp.status_code != 200:
-                set_cache(cache_key, {})
                 return None
             t_list = t_resp.json().get("response", [])
             if not t_list:
@@ -276,11 +275,9 @@ async def fetch_team_form(client: httpx.AsyncClient, team_name: str) -> Optional
             params={"team": team_id, "last": 5, "status": "FT-AET-PEN"}
         )
         if f_resp.status_code != 200:
-            set_cache(cache_key, {})
             return None
         matches = f_resp.json().get("response", [])
         if not matches:
-            set_cache(cache_key, {})
             return None
 
         pts = 0
@@ -317,7 +314,6 @@ async def fetch_team_form(client: httpx.AsyncClient, team_name: str) -> Optional
         set_cache(cache_key, result)
         return result
     except Exception:
-        set_cache(cache_key, {})
         return None
 
 
@@ -886,11 +882,11 @@ async def sync_all(
                 if (ev.get("_sport_key") or "").startswith("soccer_")
                 for t in ((ev.get("home_team") or "").strip(), (ev.get("away_team") or "").strip())
                 if t
-            })
-            sem = asyncio.Semaphore(6)
+            sem = asyncio.Semaphore(2)
 
             async def _fetch_one(team_name: str):
                 async with sem:
+                    await asyncio.sleep(0.15)
                     return team_name, await fetch_team_form(form_client, team_name)
 
             if soccer_teams:

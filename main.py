@@ -53,44 +53,85 @@ def set_cache(key: str, data: Any) -> None:
 async def fetch_team_form(client: httpx.AsyncClient, team_name: str) -> Optional[Dict[str, Any]]:
     if not APIFOOTBALL_KEY or not team_name:
         return None
-    cache_key = f"af_form_{_norm_team(team_name)}"
+    norm = _norm_team(team_name)
+    if not norm:
+        return None
+    cache_key = f"af_form_v1_{norm}"
     cached = get_cache(cache_key, ttl_seconds=86400)
     if cached is not None:
-        return cached
+        return cached if cached else None
+
     headers = {"x-apisports-key": APIFOOTBALL_KEY}
     try:
-        sr = await client.get(f"{APIFOOTBALL_BASE}/teams", headers=headers, params={"search": team_name})
-        if sr.status_code != 200:
+        id_cache_key = f"af_team_id_{norm}"
+        team_id = get_cache(id_cache_key, ttl_seconds=604800)
+        if team_id is None:
+            t_resp = await client.get(
+                f"{APIFOOTBALL_BASE}/teams",
+                headers=headers,
+                params={"search": team_name}
+            )
+            if t_resp.status_code != 200:
+                set_cache(cache_key, {})
+                return None
+            t_list = t_resp.json().get("response", [])
+            if not t_list:
+                set_cache(cache_key, {})
+                return None
+            team_id = t_list[0].get("team", {}).get("id")
+            if not team_id:
+                set_cache(cache_key, {})
+                return None
+            set_cache(id_cache_key, team_id)
+
+        f_resp = await client.get(
+            f"{APIFOOTBALL_BASE}/fixtures",
+            headers=headers,
+            params={"team": team_id, "last": 5, "status": "FT-AET-PEN"}
+        )
+        if f_resp.status_code != 200:
+            set_cache(cache_key, {})
             return None
-        items = sr.json().get("response", [])
-        if not items:
-            return None
-        team_id = items[0]["team"]["id"]
-        fr = await client.get(f"{APIFOOTBALL_BASE}/fixtures", headers=headers, params={"team": team_id, "last": 5, "status": "FT"})
-        if fr.status_code != 200:
-            return None
-        matches = fr.json().get("response", [])
+        matches = f_resp.json().get("response", [])
         if not matches:
+            set_cache(cache_key, {})
             return None
-        pts = gf = ga = 0
-        seq = []
-        for fx in matches:
-            is_home = fx["teams"]["home"]["id"] == team_id
-            gh, ga_m = int(fx["goals"]["home"] or 0), int(fx["goals"]["away"] or 0)
-            my_g, op_g = (gh, ga_m) if is_home else (ga_m, gh)
-            gf += my_g
-            ga += op_g
-            if my_g > op_g:
-                pts += 3; seq.append("V")
-            elif my_g == op_g:
-                pts += 1; seq.append("N")
+
+        pts = 0
+        gf = 0
+        ga = 0
+        form_chars = []
+        for m in matches:
+            teams = m.get("teams", {})
+            goals = m.get("goals", {})
+            is_home = (teams.get("home", {}).get("id") == team_id)
+            gh = int(goals.get("home") or 0)
+            ga_m = int(goals.get("away") or 0)
+            scored = gh if is_home else ga_m
+            conceded = ga_m if is_home else gh
+            gf += scored
+            ga += conceded
+            if scored > conceded:
+                pts += 3
+                form_chars.append("V")
+            elif scored == conceded:
+                pts += 1
+                form_chars.append("N")
             else:
-                seq.append("D")
+                form_chars.append("D")
+
         n = len(matches)
-        data = {"form": "".join(seq), "ppg": round(pts / n, 2), "gf_avg": round(gf / n, 2), "ga_avg": round(ga / n, 2)}
-        set_cache(cache_key, data)
-        return data
+        result = {
+            "ppg": round(pts / n, 2),
+            "gf_avg": round(gf / n, 2),
+            "ga_avg": round(ga / n, 2),
+            "form": " ".join(form_chars),
+            "played": n,
+        }
+        set_cache(cache_key, result)
+        return result
     except Exception:
+        set_cache(cache_key, {})
         return None
 
 

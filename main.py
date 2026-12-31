@@ -1136,16 +1136,16 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                                     "oddsFormat": "decimal",
                                 },
                             ) 
-                        if resp.status_code == 200:
+                if resp.status_code == 200:
                             for ev in resp.json():
                                 ev["_sport_key"] = sport_key
                                 sp_events.append(ev)
                 except Exception:
                     pass
-                set_cache(sp_cache_key, sp_events)
-            raw_events.extend(sp_events)
+                if sp_events:
+                    set_cache(sp_cache_key, sp_events)
+                raw_events.extend(sp_events)
 
-    # 2. Scores et minutes en direct (Football via API-Football)
     live_list = []
     try:
         live_matches = await get_matches(mode="live", timezone=DEFAULT_TIMEZONE)

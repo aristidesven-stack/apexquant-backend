@@ -3,6 +3,7 @@ import time
 import math
 from datetime import datetime, timedelta
 from typing import List, Optional, Literal, Dict, Any
+import asyncio
 
 import httpx
 import numpy as np
@@ -1170,7 +1171,27 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
         formatted = []
     allowed_goal_lines = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5}
     async with httpx.AsyncClient(timeout=15.0) as form_client:
-        for ev in raw_events:
+        forms_map: Dict[str, Optional[Dict[str, Any]]] = {}
+        if APIFOOTBALL_KEY:
+            soccer_teams = sorted({
+                t
+                for ev in raw_events
+                if (ev.get("_sport_key") or "").startswith("soccer_")
+                for t in ((ev.get("home_team") or "").strip(), (ev.get("away_team") or "").strip())
+                if t
+            })
+            sem = asyncio.Semaphore(6)
+
+            async def _fetch_one(team_name: str):
+                async with sem:
+                    return team_name, await fetch_team_form(form_client, team_name)
+
+            if soccer_teams:
+                results = await asyncio.gather(*(_fetch_one(t) for t in soccer_teams), return_exceptions=True)
+                for item in results:
+                    if isinstance(item, tuple):
+                        forms_map[item[0]] = item[1]
+         for ev in raw_events:
             home = ev.get("home_team") or ""
             away = ev.get("away_team") or ""
             sport_key = ev.get("_sport_key") or ""
@@ -1188,8 +1209,8 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
             if is_soccer and is_live and minute > 90:
                 continue
 
-            home_form = await fetch_team_form(form_client, home) if (is_soccer and APIFOOTBALL_KEY) else None
-            away_form = await fetch_team_form(form_client, away) if (is_soccer and APIFOOTBALL_KEY) else None
+            home_form = forms_map.get(home.strip()) if is_soccer else None
+            away_form = forms_map.get(away.strip()) if is_soccer else None
 
             by_bk: Dict[str, Dict[str, float]] = {}
             for bk in ev.get("bookmakers", []):

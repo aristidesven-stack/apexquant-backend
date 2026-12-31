@@ -546,40 +546,40 @@ async def health_check():
     }
 
 
-@app.post("/api/check-results")
-async def check_results(req: CheckResultsRequest):
+@app.get("/api/debug-form")
+async def debug_form(team: str = "Arsenal"):
     if not APIFOOTBALL_KEY:
-        return {"results": [], "message": "Clé APIFOOTBALL_KEY non configurée sur Render."}
-
+        return {"ok": False, "reason": "APIFOOTBALL_KEY vide"}
     headers = {"x-apisports-key": APIFOOTBALL_KEY}
-    now = datetime.utcnow()
-    dates_to_fetch = set()
-    for leg in req.legs:
-        if (leg.sport or "Football") != "Football":
-            continue
-        if leg.date:
-            try:
-                dates_to_fetch.add(leg.date[:10])
-            except Exception:
-                pass
-    for offset in (-1, 0, 1):
-        dates_to_fetch.add((now + timedelta(days=offset)).strftime("%Y-%m-%d"))
-
-    finished_matches = []
-    finished_statuses = {"FT", "AET", "PEN"}
-
     async with httpx.AsyncClient(timeout=15.0) as client:
-        for d_str in sorted(dates_to_fetch):
-            cache_key = f"af_ft_{d_str}"
-            day_data = get_cache(cache_key, ttl_seconds=600)
-            if day_data is None:
-                try:
-                    resp = await client.get(
-                        f"{APIFOOTBALL_BASE}/fixtures",
-                        headers=headers,
-                        params={"date": d_str, "timezone": DEFAULT_TIMEZONE}
-                    )
-                    if resp.status_code != 200:
+        s_resp = await client.get(f"{APIFOOTBALL_BASE}/status", headers=headers)
+        t_resp = await client.get(f"{APIFOOTBALL_BASE}/teams", headers=headers, params={"search": team})
+        t_json = t_resp.json() if t_resp.status_code == 200 else {}
+        t_list = t_json.get("response", [])
+        team_id = t_list[0].get("team", {}).get("id") if t_list else None
+        f_info = None
+        if team_id:
+            f_resp = await client.get(
+                f"{APIFOOTBALL_BASE}/fixtures",
+                headers=headers,
+                params={"team": team_id, "last": 5, "status": "FT-AET-PEN"}
+            )
+            f_json = f_resp.json() if f_resp.status_code == 200 else {}
+            f_info = {
+                "http": f_resp.status_code,
+                "errors": f_json.get("errors"),
+                "count": len(f_json.get("response", [])),
+            }
+        return {
+            "team_query": team,
+            "status_http": s_resp.status_code,
+            "account_status": s_resp.json() if s_resp.status_code == 200 else s_resp.text,
+            "teams_http": t_resp.status_code,
+            "teams_errors": t_json.get("errors"),
+            "teams_found": len(t_list),
+            "team_id": team_id,
+            "fixtures": f_info,
+        }
                         continue
                     day_data = resp.json().get("response", [])
                     set_cache(cache_key, day_data)

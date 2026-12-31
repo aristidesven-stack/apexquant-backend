@@ -1168,7 +1168,7 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
     except Exception:
         live_list = []
 
-        formatted = []
+    formatted = []
     allowed_goal_lines = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5}
     async with httpx.AsyncClient(timeout=15.0) as form_client:
         forms_map: Dict[str, Optional[Dict[str, Any]]] = {}
@@ -1316,6 +1316,6 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
                 "scoreHome": home_goals,
                 "scoreAway": away_goals,
                 "markets": mkts,
-            })
+    })
 
-    return formatted
+return formatted

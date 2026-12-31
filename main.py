@@ -1080,7 +1080,7 @@ async def available_leagues(days: int = 1):
         set_cache(cache_key, result)
     return {"leagues": result}
 @app.get("/api/sync-all")
-async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", totals_leagues: str = "", btts_leagues: str = ""):
+  async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", totals_leagues: str = "", btts_leagues: str = "", include_form: bool = True):
     if not ODDS_API_KEY:
         return []
     totals_set = {x.strip() for x in totals_leagues.split(",") if x.strip()}
@@ -1172,7 +1172,7 @@ async def sync_all(days: int = 7, leagues: str = "", markets: str = "h2h", total
     allowed_goal_lines = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5}
     async with httpx.AsyncClient(timeout=15.0) as form_client:
         forms_map: Dict[str, Optional[Dict[str, Any]]] = {}
-        if APIFOOTBALL_KEY:
+        if include_form and APIFOOTBALL_KEY:
             soccer_teams = sorted({
                 t
                 for ev in raw_events

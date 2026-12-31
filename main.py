@@ -882,6 +882,7 @@ async def sync_all(
                 if (ev.get("_sport_key") or "").startswith("soccer_")
                 for t in ((ev.get("home_team") or "").strip(), (ev.get("away_team") or "").strip())
                 if t
+            })
             sem = asyncio.Semaphore(2)
 
             async def _fetch_one(team_name: str):

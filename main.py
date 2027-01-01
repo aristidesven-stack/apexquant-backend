@@ -26,8 +26,8 @@ ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 
 app = FastAPI(
     title="ApexQuant Football Engine API",
-    version="2.5.1",
-    description="Analyse statistique Live & Pré-Match (Loi de Poisson, Forme des 5 derniers matchs, +EV, Vérification auto des résultats + stats réelles par marché, Lignes de buts 0.5 à 6.5 + BTTS Oui/Non)"
+    version="2.5.2",
+    description="Analyse statistique Live & Pré-Match (Loi de Poisson, Forme des 5 derniers matchs, +EV, Vérification auto des résultats + stats réelles par marché)"
 )
 
 app.add_middleware(
@@ -52,75 +52,6 @@ def set_cache(key: str, data: Any) -> None:
     _CACHE[key] = {"ts": time.time(), "data": data}
 
 
-# ==============================================================================
-# 1. MODÈLES DE DONNÉES (PYDANTIC)
-# ==============================================================================
-
-class MarketOption(BaseModel):
-    market_code: str
-    label: str
-    bookmaker_odds: float
-    model_prob: float
-    fair_odds: float
-    ev_percent: float
-    confidence_score: int
-
-
-class AnalyzedMatch(BaseModel):
-    fixture_id: int
-    league_name: str
-    league_country: str
-    kickoff_utc: str
-    local_day_label: str
-    local_time_label: str
-    status_short: str
-    is_live: bool
-    elapsed_minute: Optional[int] = None
-    home_team: str
-    away_team: str
-    home_goals: int = 0
-    away_goals: int = 0
-    lambda_home_rem: float
-    lambda_away_rem: float
-    markets: List[MarketOption]
-
-
-class TicketRequest(BaseModel):
-    target_odds: float = Field(default=4.0, ge=1.3, le=50.0)
-    mode: Literal["live", "today", "week", "mixed"] = "mixed"
-    risk_profile: Literal["safe", "balanced", "aggressive"] = "safe"
-    bankroll: float = Field(default=50000.0, gt=0)
-    currency: str = "FCFA"
-    max_legs: int = Field(default=4, ge=2, le=6)
-
-
-class TicketLeg(BaseModel):
-    fixture_id: int
-    league_name: str
-    match_title: str
-    kickoff_info: str
-    is_live: bool
-    selection_label: str
-    odds: float
-    model_prob_percent: float
-    ev_percent: float
-    confidence_score: int
-
-
-class OptimizedTicketResponse(BaseModel):
-    status: str
-    mode: str
-    risk_profile: str
-    target_odds: float
-    total_odds: float
-    combined_prob_percent: float
-    expected_value_percent: float
-    recommended_stake: float
-    potential_payout: float
-    currency: str
-    legs: List[TicketLeg]
-
-
 class CheckLegItem(BaseModel):
     ticketId: str
     legIdx: int
@@ -134,107 +65,98 @@ class CheckResultsRequest(BaseModel):
     legs: List[CheckLegItem]
 
 
-# ==============================================================================
-# 2. MOTEUR MATHÉMATIQUE : LOI DE POISSON
-# ==============================================================================
+_YOUTH_OR_WOMEN_RE = re.compile(
+    r"\b(u17|u18|u19|u20|u21|u23|17|18|19|20|21|23|youth|junior|juniors|reserve|reserves|women|woman|fem|feminine|ladies|w)\b"
+)
 
-def compute_poisson_markets(
-    lambda_home: float,
-    lambda_away: float,
+
+def _norm_team(name: str) -> str:
+    s = unicodedata.normalize("NFKD", (name or "").lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    stop = {"fc", "cf", "sc", "ac", "as", "sv", "afc", "rc", "cd", "ud", "sd", "fk", "sk", "bc", "club"}
+    return " ".join(t for t in s.split() if t and t not in stop)
+
+
+def _team_tags(norm_name: str) -> set:
+    return set(_YOUTH_OR_WOMEN_RE.findall(norm_name))
+
+
+def _find_live_info(home: str, away: str, live_list: list):
+    nh, na = _norm_team(home), _norm_team(away)
+    th, ta = _team_tags(nh), _team_tags(na)
+    for lv in live_list:
+        if th != _team_tags(lv["nh"]) or ta != _team_tags(lv["na"]):
+            continue
+        if nh == lv["nh"] and na == lv["na"]:
+            return lv
+    return None
+
+
+def _evaluate_pick_with_stat(
+    code: str,
     home_goals: int,
     away_goals: int,
-    is_live: bool,
-    elapsed_minute: Optional[int],
-    raw_odds: Dict[str, float]
-) -> tuple[float, float, List[MarketOption]]:
-    if is_live and elapsed_minute is not None:
-        remaining_mins = max(1.0, 90.0 - float(elapsed_minute))
-        time_factor = remaining_mins / 90.0
-    else:
-        remaining_mins = 90.0
-        time_factor = 1.0
+    ht_home: Optional[int] = None,
+    ht_away: Optional[int] = None,
+    stats: Optional[Dict[str, Any]] = None,
+) -> tuple[Optional[str], str]:
+    total = home_goals + away_goals
+    c = (code or "").upper().strip()
 
-    lam_h_rem = max(0.05, lambda_home * time_factor)
-    lam_a_rem = max(0.05, lambda_away * time_factor)
+    if c == "1":
+        return ("WON" if home_goals > away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "2":
+        return ("WON" if away_goals > home_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "X":
+        return ("WON" if home_goals == away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "1X":
+        return ("WON" if home_goals >= away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "X2":
+        return ("WON" if away_goals >= home_goals else "LOST"), f"Score {home_goals}-{away_goals}"
+    if c == "12":
+        return ("WON" if home_goals != away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
 
-    max_g = 7
-    prob_h = [poisson.pmf(i, lam_h_rem) for i in range(max_g)]
-    prob_a = [poisson.pmf(j, lam_a_rem) for j in range(max_g)]
-    matrix = np.outer(prob_h, prob_a)
+    if c.startswith("O"):
+        try:
+            line = float(c[1:])
+            return ("WON" if total > line else "LOST"), f"{total} but(s) ({home_goals}-{away_goals})"
+        except Exception:
+            return None, ""
+    if c.startswith("U"):
+        try:
+            line = float(c[1:])
+            return ("WON" if total < line else "LOST"), f"{total} but(s) ({home_goals}-{away_goals})"
+        except Exception:
+            return None, ""
 
-    p_home_win = p_draw = p_away_win = 0.0
-    p_over_15 = p_over_25 = p_under_35 = p_btts = 0.0
+    if c in ("BTTS", "BTTS_Y"):
+        ok = (home_goals >= 1 and away_goals >= 1)
+        return ("WON" if ok else "LOST"), f"2 équipes marquent : {'Oui' if ok else 'Non'} ({home_goals}-{away_goals})"
+    if c == "BTTS_N":
+        ok = (home_goals == 0 or away_goals == 0)
+        return ("WON" if ok else "LOST"), f"2 équipes marquent : {'Non' if ok else 'Oui'} ({home_goals}-{away_goals})"
 
-    for i in range(max_g):
-        for j in range(max_g):
-            p = float(matrix[i, j])
-            final_h = home_goals + i
-            final_a = away_goals + j
-            total_g = final_h + final_a
+    if c.startswith("1H_O") and ht_home is not None and ht_away is not None:
+        try:
+            line = float(c[4:])
+            ht_tot = ht_home + ht_away
+            return ("WON" if ht_tot > line else "LOST"), f"1re MT : {ht_tot} but(s) ({ht_home}-{ht_away})"
+        except Exception:
+            return None, ""
 
-            if final_h > final_a:
-                p_home_win += p
-            elif final_h == final_a:
-                p_draw += p
-            else:
-                p_away_win += p
+    if c.startswith("2H_O") and ht_home is not None and ht_away is not None:
+        try:
+            line = float(c[4:])
+            sh_h = max(0, home_goals - ht_home)
+            sh_a = max(0, away_goals - ht_away)
+            sh_tot = sh_h + sh_a
+            return ("WON" if sh_tot > line else "LOST"), f"2e MT : {sh_tot} but(s) ({sh_h}-{sh_a})"
+        except Exception:
+            return None, ""
 
-            if total_g > 1.5:
-                p_over_15 += p
-            if total_g > 2.5:
-                p_over_25 += p
-            if total_g < 3.5:
-                p_under_35 += p
-            if final_h >= 1 and final_a >= 1:
-                p_btts += p
+    return None, ""
 
-    window_15 = min(15.0, remaining_mins) / max(1.0, remaining_mins)
-    lam_15 = (lam_h_rem + lam_a_rem) * window_15
-    p_goal_next_15 = 1.0 - math.exp(-lam_15)
-
-    candidates = [
-        ("1", "Victoire Domicile (1)", p_home_win, raw_odds.get("1", 0.0)),
-        ("2", "Victoire Extérieur (2)", p_away_win, raw_odds.get("2", 0.0)),
-        ("1X", "Double Chance 1X", p_home_win + p_draw, raw_odds.get("1X", 0.0)),
-        ("X2", "Double Chance X2", p_away_win + p_draw, raw_odds.get("X2", 0.0)),
-        ("O1.5", "Plus de 1.5 buts", p_over_15, raw_odds.get("O1.5", 0.0)),
-        ("O2.5", "Plus de 2.5 buts", p_over_25, raw_odds.get("O2.5", 0.0)),
-        ("U3.5", "Moins de 3.5 buts", p_under_35, raw_odds.get("U3.5", 0.0)),
-        ("BTTS_Y", "Les 2 équipes marquent : Oui", p_btts, raw_odds.get("BTTS_Y", 0.0)),
-    ]
-
-    if is_live and elapsed_minute is not None and elapsed_minute < 82:
-        est_15_odds = raw_odds.get("NEXT_15", round(min(3.5, max(1.30, (1.0 / max(0.25, p_goal_next_15)) * 0.94)), 2))
-        candidates.append(("NEXT_15", "But dans les 15 prochaines min (Live)", p_goal_next_15, est_15_odds))
-
-    markets: List[MarketOption] = []
-    for code, label, prob, bk_odds in candidates:
-        prob = min(0.96, max(0.03, prob))
-        fair_odds = round(1.0 / prob, 2)
-        if bk_odds <= 1.01:
-            bk_odds = round(max(1.12, fair_odds * 0.94), 2)
-
-        ev = ((prob * bk_odds) - 1.0) * 100.0
-        confidence = int(min(96, max(35, round((prob * 85) + max(0, ev * 1.2)))))
-
-        markets.append(
-            MarketOption(
-                market_code=code,
-                label=label,
-                bookmaker_odds=round(bk_odds, 2),
-                model_prob=round(prob, 4),
-                fair_odds=fair_odds,
-                ev_percent=round(ev, 2),
-                confidence_score=confidence,
-            )
-        )
-
-    return round(lam_h_rem, 2), round(lam_a_rem, 2), markets
-
-
-# ==============================================================================
-# 3. CONNECTEURS API & ANALYSE DES 5 DERNIERS MATCHS
-# ==============================================================================
 
 async def fetch_team_form(client: httpx.AsyncClient, team_name: str) -> Optional[Dict[str, Any]]:
     if not APIFOOTBALL_KEY or not team_name:
@@ -317,64 +239,6 @@ async def fetch_team_form(client: httpx.AsyncClient, team_name: str) -> Optional
         return None
 
 
-async def fetch_fixture_stats(client: httpx.AsyncClient, fixture_id: int) -> Optional[Dict[str, Any]]:
-    if not APIFOOTBALL_KEY or not fixture_id:
-        return None
-    cache_key = f"af_stats_{fixture_id}"
-    cached = get_cache(cache_key, ttl_seconds=86400)
-    if cached is not None:
-        return cached
-    headers = {"x-apisports-key": APIFOOTBALL_KEY}
-    try:
-        resp = await client.get(
-            f"{APIFOOTBALL_BASE}/fixtures/statistics",
-            headers=headers,
-            params={"fixture": fixture_id}
-        )
-        if resp.status_code != 200:
-            return None
-        teams_stats = resp.json().get("response", [])
-        if len(teams_stats) < 2:
-            return None
-
-        def _get(ts, stat_type):
-            for st in ts.get("statistics", []):
-                if st.get("type") == stat_type and st.get("value") is not None:
-                    v = str(st.get("value")).replace("%", "").strip()
-                    try:
-                        return int(float(v))
-                    except Exception:
-                        return 0
-            return 0
-
-        def _pair(stat_type):
-            h = _get(teams_stats[0], stat_type)
-            a = _get(teams_stats[1], stat_type)
-            return {"home": h, "away": a, "total": h + a}
-
-        yellow = _pair("Yellow Cards")
-        red = _pair("Red Cards")
-        data = {
-            "corners": _pair("Corner Kicks"),
-            "yellow": yellow,
-            "red": red,
-            "cards_total": yellow["total"] + red["total"],
-            "shots_on_goal": _pair("Shots on Goal"),
-            "total_shots": _pair("Total Shots"),
-            "blocked_shots": _pair("Blocked Shots"),
-            "possession": _pair("Ball Possession"),
-            "offsides": _pair("Offsides"),
-            "fouls": _pair("Fouls"),
-            "saves": _pair("Goalkeeper Saves"),
-            "passes_total": _pair("Total passes"),
-            "passes_pct": _pair("Passes %"),
-        }
-        set_cache(cache_key, data)
-        return data
-    except Exception:
-        return None
-
-
 def _adjust_prob_with_form(base_prob: float, code: str, home_form: Optional[Dict], away_form: Optional[Dict]) -> float:
     if not home_form or not away_form:
         return base_prob
@@ -447,95 +311,6 @@ async def fetch_api_football_fixtures(mode: str, timezone: str) -> List[Dict[str
     return fixtures
 
 
-def _evaluate_pick_with_stat(
-    code: str,
-    home_goals: int,
-    away_goals: int,
-    ht_home: Optional[int] = None,
-    ht_away: Optional[int] = None,
-    stats: Optional[Dict[str, Any]] = None,
-) -> tuple[Optional[str], str]:
-    total = home_goals + away_goals
-    c = (code or "").upper().strip()
-
-    if c == "1":
-        return ("WON" if home_goals > away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
-    if c == "2":
-        return ("WON" if away_goals > home_goals else "LOST"), f"Score {home_goals}-{away_goals}"
-    if c == "X":
-        return ("WON" if home_goals == away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
-    if c == "1X":
-        return ("WON" if home_goals >= away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
-    if c == "X2":
-        return ("WON" if away_goals >= home_goals else "LOST"), f"Score {home_goals}-{away_goals}"
-    if c == "12":
-        return ("WON" if home_goals != away_goals else "LOST"), f"Score {home_goals}-{away_goals}"
-
-    if c.startswith("O"):
-        try:
-            line = float(c[1:])
-            return ("WON" if total > line else "LOST"), f"{total} but(s) ({home_goals}-{away_goals})"
-        except Exception:
-            return None, ""
-    if c.startswith("U"):
-        try:
-            line = float(c[1:])
-            return ("WON" if total < line else "LOST"), f"{total} but(s) ({home_goals}-{away_goals})"
-        except Exception:
-            return None, ""
-
-    if c in ("BTTS", "BTTS_Y"):
-        ok = (home_goals >= 1 and away_goals >= 1)
-        return ("WON" if ok else "LOST"), f"2 équipes marquent : {'Oui' if ok else 'Non'} ({home_goals}-{away_goals})"
-    if c == "BTTS_N":
-        ok = (home_goals == 0 or away_goals == 0)
-        return ("WON" if ok else "LOST"), f"2 équipes marquent : {'Non' if ok else 'Oui'} ({home_goals}-{away_goals})"
-
-    if c.startswith("1H_O") and ht_home is not None and ht_away is not None:
-        try:
-            line = float(c[4:])
-            ht_tot = ht_home + ht_away
-            return ("WON" if ht_tot > line else "LOST"), f"1re MT : {ht_tot} but(s) ({ht_home}-{ht_away})"
-        except Exception:
-            return None, ""
-
-    if c.startswith("2H_O") and ht_home is not None and ht_away is not None:
-        try:
-            line = float(c[4:])
-            sh_h = max(0, home_goals - ht_home)
-            sh_a = max(0, away_goals - ht_away)
-            sh_tot = sh_h + sh_a
-            return ("WON" if sh_tot > line else "LOST"), f"2e MT : {sh_tot} but(s) ({sh_h}-{sh_a})"
-        except Exception:
-            return None, ""
-
-    if stats is not None:
-        stat_rules = [
-            ("COR_O", stats["corners"], "corners"),
-            ("CARD_O", {"total": stats["cards_total"], "home": stats["yellow"]["home"] + stats["red"]["home"], "away": stats["yellow"]["away"] + stats["red"]["away"]}, "cartons"),
-            ("YEL_O", stats["yellow"], "cartons jaunes"),
-            ("RED_O", stats["red"], "cartons rouges"),
-            ("SOT_O", stats["shots_on_goal"], "tirs cadrés"),
-            ("SHOT_O", stats["total_shots"], "tirs"),
-            ("OFF_O", stats["offsides"], "hors-jeu"),
-            ("FOUL_O", stats["fouls"], "fautes"),
-            ("SAVE_O", stats["saves"], "arrêts"),
-        ]
-        for prefix, sdata, lbl in stat_rules:
-            if c.startswith(prefix):
-                try:
-                    line = float(c[len(prefix):])
-                    return ("WON" if sdata["total"] > line else "LOST"), f"{sdata['total']} {lbl} ({sdata['home']}-{sdata['away']})"
-                except Exception:
-                    return None, ""
-
-    return None, ""
-
-
-# ==============================================================================
-# 4. ENDPOINTS API
-# ==============================================================================
-
 @app.get("/health")
 async def health_check():
     return {
@@ -582,6 +357,87 @@ async def debug_form(team: str = "Arsenal"):
         }
 
 
+@app.post("/api/check-results")
+async def check_results(req: CheckResultsRequest):
+    if not req.legs:
+        return {"results": [], "checked": 0, "message": "Aucun match à vérifier"}
+    if not APIFOOTBALL_KEY:
+        return {"results": [], "checked": len(req.legs), "message": "APIFOOTBALL_KEY non configurée (ou compte suspendu)"}
+
+    headers = {"x-apisports-key": APIFOOTBALL_KEY}
+    dates_to_check = set()
+    now = datetime.now(dt_timezone.utc)
+    for offset in range(0, 4):
+        dates_to_check.add((now - timedelta(days=offset)).strftime("%Y-%m-%d"))
+
+    finished_fixtures: List[Dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for d in sorted(dates_to_check):
+            cache_key = f"af_ft_{d}"
+            cached = get_cache(cache_key, ttl_seconds=600)
+            if cached is None:
+                try:
+                    resp = await client.get(
+                        f"{APIFOOTBALL_BASE}/fixtures",
+                        headers=headers,
+                        params={"date": d, "timezone": DEFAULT_TIMEZONE},
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json().get("response", [])
+                        ft_only = [
+                            fx for fx in data
+                            if fx.get("fixture", {}).get("status", {}).get("short") in ("FT", "AET", "PEN")
+                        ]
+                        set_cache(cache_key, ft_only)
+                        cached = ft_only
+                    else:
+                        cached = []
+                except Exception:
+                    cached = []
+            finished_fixtures.extend(cached or [])
+
+    results = []
+    for leg in req.legs:
+        parts = re.split(r"\s+vs\s+", leg.title or "", flags=re.IGNORECASE)
+        if len(parts) < 2:
+            continue
+        nh, na = _norm_team(parts[0]), _norm_team(parts[1])
+        th, ta = _team_tags(nh), _team_tags(na)
+        matched = None
+        for fx in finished_fixtures:
+            teams = fx.get("teams", {})
+            fx_h = _norm_team(teams.get("home", {}).get("name") or "")
+            fx_a = _norm_team(teams.get("away", {}).get("name") or "")
+            if th != _team_tags(fx_h) or ta != _team_tags(fx_a):
+                continue
+            if nh == fx_h and na == fx_a:
+                matched = fx
+                break
+        if not matched:
+            continue
+        goals = matched.get("goals", {})
+        hg = int(goals.get("home") or 0)
+        ag = int(goals.get("away") or 0)
+        ht = matched.get("score", {}).get("halftime", {})
+        ht_h = int(ht["home"]) if ht.get("home") is not None else None
+        ht_a = int(ht["away"]) if ht.get("away") is not None else None
+        verdict, actual_stat = _evaluate_pick_with_stat(leg.code or "", hg, ag, ht_h, ht_a)
+        if verdict:
+            results.append({
+                "ticketId": leg.ticketId,
+                "legIdx": leg.legIdx,
+                "result": verdict,
+                "score": f"{hg}-{ag}",
+                "actualStat": actual_stat,
+            })
+
+    return {
+        "results": results,
+        "checked": len(req.legs),
+        "message": f"{len(results)} résultat(s) trouvé(s)" if results else "Aucun nouveau score final trouvé",
+    }
+
+
 SUPPORTED_SPORT_PREFIXES = (
     "soccer_", "tennis_", "basketball_", "volleyball_", "icehockey_",
     "handball_", "rugby", "americanfootball_", "baseball_", "mma_", "boxing_",
@@ -624,34 +480,6 @@ async def fetch_active_sports(client: httpx.AsyncClient) -> List[str]:
     if keys:
         set_cache(cache_key, keys)
     return keys
-
-
-_YOUTH_OR_WOMEN_RE = re.compile(
-    r"\b(u17|u18|u19|u20|u21|u23|17|18|19|20|21|23|youth|junior|juniors|reserve|reserves|women|woman|fem|feminine|ladies|w)\b"
-)
-
-
-def _norm_team(name: str) -> str:
-    s = unicodedata.normalize("NFKD", (name or "").lower())
-    s = "".join(ch for ch in s if not unicodedata.combining(ch))
-    s = re.sub(r"[^a-z0-9\s]", " ", s)
-    stop = {"fc", "cf", "sc", "ac", "as", "sv", "afc", "rc", "cd", "ud", "sd", "fk", "sk", "bc", "club"}
-    return " ".join(t for t in s.split() if t and t not in stop)
-
-
-def _team_tags(norm_name: str) -> set:
-    return set(_YOUTH_OR_WOMEN_RE.findall(norm_name))
-
-
-def _find_live_info(home: str, away: str, live_list: list):
-    nh, na = _norm_team(home), _norm_team(away)
-    th, ta = _team_tags(nh), _team_tags(na)
-    for lv in live_list:
-        if th != _team_tags(lv["nh"]) or ta != _team_tags(lv["na"]):
-            continue
-        if nh == lv["nh"] and na == lv["na"]:
-            return lv
-    return None
 
 
 @app.get("/api/available-leagues")
